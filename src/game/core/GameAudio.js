@@ -17,6 +17,25 @@ export default class GameAudio {
     this.muted = false;
     this.musicTimer = null;
     this.musicStep = 0;
+    this.soundRecipes = new Map();
+    this.musicSequence = null;
+    this.scene = 'lobby';
+  }
+
+  setCatalog(catalog = {}) {
+    this.soundRecipes.clear();
+    (Array.isArray(catalog.sounds) ? catalog.sounds : []).forEach(sound => {
+      if (!sound || typeof sound.soundKey !== 'string' || !sound.recipe || !Array.isArray(sound.recipe.events)) return;
+      this.soundRecipes.set(sound.soundKey, sound);
+      (Array.isArray(sound.aliases) ? sound.aliases : []).forEach(alias => this.soundRecipes.set(alias, sound));
+    });
+    this.musicSequence = (Array.isArray(catalog.music) ? catalog.music : []).find(item => item.sequenceKey === 'background') || null;
+    this.stopMusic();
+    this.startMusic();
+  }
+
+  setScene(scene) {
+    this.scene = scene;
   }
 
   unlock() {
@@ -44,7 +63,10 @@ export default class GameAudio {
     if (!this.context || this.muted || this.musicTimer !== null) return;
     this.playMusicNote();
     const timer = this.audioWindow.setInterval || setInterval;
-    this.musicTimer = timer(() => this.playMusicNote(), 280);
+    const interval = this.musicSequence && Number.isFinite(this.musicSequence.intervalMs)
+      ? this.musicSequence.intervalMs
+      : 280;
+    this.musicTimer = timer(() => this.playMusicNote(), interval);
   }
 
   stopMusic() {
@@ -57,6 +79,10 @@ export default class GameAudio {
   playMusicNote() {
     if (!this.context || this.muted || this.context.state === 'suspended' || this.context.state === 'closed') return;
     try {
+      if (this.musicSequence && this.musicSequence.sequence) {
+        this.playCatalogMusicNote(this.musicSequence.sequence);
+        return;
+      }
       const oscillator = this.context.createOscillator();
       const gain = this.context.createGain();
       const at = this.context.currentTime;
@@ -76,9 +102,36 @@ export default class GameAudio {
   }
 
   play(name) {
-    if (this.muted || !this.context || !SOUND[name]) return;
+    if (this.muted || !this.context) return;
+    const sound = this.soundRecipes.get(name === 'error' ? 'err' : name);
+    if (!sound && !SOUND[name]) return;
     try {
       const start = this.context.currentTime;
+      if (sound) {
+        sound.recipe.events.forEach(event => {
+          const at = start + (Number(event.delayMs) || 0) / 1000;
+          if (event.kind === 'noise') {
+            this.playNoise((Number(event.durationMs) || 0) / 1000, (Number(event.volume) || 0) * (Number(sound.volume) || 1), at);
+            return;
+          }
+          if (event.kind !== 'oscillator' || !Number.isFinite(Number(event.frequency))) return;
+          const oscillator = this.context.createOscillator();
+          const gain = this.context.createGain();
+          const duration = (Number(event.durationMs) || Number(sound.durationMs) || 0) / 1000;
+          oscillator.type = event.type || 'sine';
+          oscillator.frequency.setValueAtTime(Number(event.frequency), at);
+          if (Number.isFinite(Number(event.endFrequency)) && event.endFrequency !== null) {
+            oscillator.frequency.exponentialRampToValueAtTime(Number(event.endFrequency), at + duration);
+          }
+          gain.gain.setValueAtTime((Number(event.volume) || 0) * (Number(sound.volume) || 1), at);
+          gain.gain.exponentialRampToValueAtTime(0.001, at + duration);
+          oscillator.connect(gain);
+          gain.connect(this.context.destination);
+          oscillator.start(at);
+          oscillator.stop(at + duration);
+        });
+        return;
+      }
       SOUND[name]().forEach(([frequency, duration, type, volume, endFrequency, offset = 0]) => {
         const oscillator = this.context.createOscillator();
         const gain = this.context.createGain();
@@ -97,6 +150,40 @@ export default class GameAudio {
     } catch {
       // Audio is an optional enhancement and must not interrupt game input.
     }
+  }
+
+  playCatalogMusicNote(sequence) {
+    const notes = Array.isArray(sequence.notes) ? sequence.notes : [];
+    if (!notes.length) return;
+    const arena = this.scene === 'arena' ? sequence.arena || {} : null;
+    const multiplier = arena && Number.isFinite(Number(arena.frequencyMultiplier)) ? Number(arena.frequencyMultiplier) : 1;
+    const at = this.context.currentTime;
+    const duration = (Number(sequence.noteDurationMs) || 350) / 1000;
+    const oscillator = this.context.createOscillator();
+    const gain = this.context.createGain();
+    oscillator.type = sequence.type || 'triangle';
+    oscillator.frequency.setValueAtTime(Number(notes[this.musicStep % notes.length]) * multiplier, at);
+    gain.gain.setValueAtTime(Number(sequence.volume) || 0.035, at);
+    gain.gain.exponentialRampToValueAtTime(0.001, at + duration);
+    oscillator.connect(gain);
+    gain.connect(this.context.destination);
+    oscillator.start(at);
+    oscillator.stop(at + duration);
+
+    if (arena && Number(arena.bassEvery) > 0 && this.musicStep % Number(arena.bassEvery) === 0) {
+      const bass = this.context.createOscillator();
+      const bassGain = this.context.createGain();
+      const bassDuration = (Number(arena.bassDurationMs) || 200) / 1000;
+      bass.type = arena.bassType || 'square';
+      bass.frequency.setValueAtTime(Number(arena.bassFrequency) || 55, at);
+      bassGain.gain.setValueAtTime(Number(arena.bassVolume) || 0.04, at);
+      bassGain.gain.exponentialRampToValueAtTime(0.001, at + bassDuration);
+      bass.connect(bassGain);
+      bassGain.connect(this.context.destination);
+      bass.start(at);
+      bass.stop(at + bassDuration);
+    }
+    this.musicStep = (this.musicStep + 1) % notes.length;
   }
 
   playNoise(duration, volume, start) {

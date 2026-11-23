@@ -4,6 +4,29 @@ import { GameCanvas, GameChat, GameModal, GameScope, Hotbar, HUD, ModalCard, Mod
 import GameHeader from './GameHeader';
 import StationPanel from './StationPanel';
 
+const originalFetch = global.fetch;
+
+beforeEach(() => {
+  global.fetch = jest.fn(async url => ({
+    ok: true,
+    json: async () => ({
+      data: url.endsWith('/weapons') ? [
+        { weaponKey: 'fist', name: 'Fists', icon: '👊', price: 0, weaponType: 'melee', damage: 8 },
+        { weaponKey: 'sword', name: 'Sword', icon: '🗡️', price: 800, weaponType: 'melee', damage: 20 },
+        { weaponKey: 'katana', name: 'Katana', icon: '⚔️', price: 2000, weaponType: 'melee', damage: 15 }
+      ] : [
+        { hatKey: 'none', name: 'No Hat', price: 0, renderKey: 'none' },
+        { hatKey: 'cap', name: 'Red Cap', price: 40, renderKey: 'cap' }
+      ]
+    })
+  }));
+});
+
+afterEach(() => {
+  if (originalFetch === undefined) delete global.fetch;
+  else global.fetch = originalFetch;
+});
+
 function renderGame(element) {
   return render(<GameScope>{element}</GameScope>);
 }
@@ -95,6 +118,38 @@ test('header exposes the sound toggle and switches its accessible label when mut
   else global.EventSource = originalEventSource;
 });
 
+test('header uses scene-specific return actions and keeps room leaving separate', () => {
+  const originalEventSource = global.EventSource;
+  global.EventSource = jest.fn(() => ({ close: jest.fn() }));
+  const onLeaveRoom = jest.fn();
+  const onLeaveScene = jest.fn();
+  const headerProps = {
+    user: { id: 1, username: 'Alice', role: 'user' },
+    onExpired: jest.fn(),
+    onLogout: jest.fn(),
+    roomId: 'a1b2c3d4',
+    isGameActive: true,
+    onLeaveRoom,
+    onLeaveScene
+  };
+  const { rerender, unmount } = renderGame(<GameHeader {...headerProps} scene="arena" />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Leave Arena' }));
+  expect(onLeaveScene).toHaveBeenCalledTimes(1);
+  expect(onLeaveRoom).not.toHaveBeenCalled();
+
+  rerender(<GameScope><GameHeader {...headerProps} scene="run" /></GameScope>);
+  fireEvent.click(screen.getByRole('button', { name: 'Leave Bubble Run' }));
+  expect(onLeaveScene).toHaveBeenCalledTimes(2);
+
+  rerender(<GameScope><GameHeader {...headerProps} scene="lobby" /></GameScope>);
+  fireEvent.click(screen.getByRole('button', { name: 'Leave room' }));
+  expect(onLeaveRoom).toHaveBeenCalledTimes(1);
+  unmount();
+  if (originalEventSource === undefined) delete global.EventSource;
+  else global.EventSource = originalEventSource;
+});
+
 test('chat focuses, sends trimmed messages, clears and closes; Escape does not send', () => {
   const onSend = jest.fn();
   const onChange = jest.fn();
@@ -126,7 +181,28 @@ test('modal displays supplied content and invokes close', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-test('station panels expose shop purchases, equipment selection, and mission availability', () => {
+test('modal moves focus inside, traps tab navigation, and restores focus on close', () => {
+  const onClose = jest.fn();
+  const { rerender } = renderGame(<><button>Open modal</button><GameModal title="HAT SHOP" /></>);
+  const opener = screen.getByRole('button', { name: 'Open modal' });
+  opener.focus();
+  rerender(<GameScope><><button>Open modal</button><GameModal open title="HAT SHOP" onClose={onClose}><button>First action</button></GameModal></></GameScope>);
+
+  const close = screen.getByRole('button', { name: 'Close' });
+  const action = screen.getByRole('button', { name: 'First action' });
+  expect(close).toHaveFocus();
+  action.focus();
+  fireEvent.keyDown(action, { key: 'Tab' });
+  expect(close).toHaveFocus();
+  fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+  expect(action).toHaveFocus();
+  fireEvent.click(close);
+  expect(onClose).toHaveBeenCalledTimes(1);
+  rerender(<GameScope><><button>Open modal</button><GameModal title="HAT SHOP" onClose={onClose} /></></GameScope>);
+  expect(opener).toHaveFocus();
+});
+
+test('station panels expose API-backed shop purchases, equipment selection, and mission availability', async () => {
   const onBuy = jest.fn();
   const onEquip = jest.fn();
   const { rerender } = renderGame(
@@ -140,8 +216,10 @@ test('station panels expose shop purchases, equipment selection, and mission ava
       onEquip={onEquip}
     />
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Buy · 800' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Buy · 800' }));
   expect(onBuy).toHaveBeenCalledWith('weapon', expect.objectContaining({ id: 'sword', p: 800 }));
+  expect(screen.getByText('20 DMG')).toHaveStyle({ color: '#ffd700' });
+  expect(global.fetch).toHaveBeenCalledWith('/api/catalog/weapons', { signal: expect.any(AbortSignal) });
 
   rerender(
     <GameScope>
@@ -155,7 +233,7 @@ test('station panels expose shop purchases, equipment selection, and mission ava
       />
     </GameScope>
   );
-  fireEvent.click(screen.getAllByRole('button', { name: 'Equip' })[0]);
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Equip' }))[0]);
   expect(onEquip).toHaveBeenCalledWith('weapon', 'sword');
 
   rerender(
@@ -170,19 +248,91 @@ test('station panels expose shop purchases, equipment selection, and mission ava
       />
     </GameScope>
   );
-  expect(screen.getByLabelText('Red Cap preview')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Buy · 40' }));
+  expect(await screen.findByLabelText('Red Cap preview')).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: 'Buy · 40' }));
   expect(onBuy).toHaveBeenCalledWith('hat', expect.objectContaining({ id: 'cap', p: 40 }));
 
   rerender(
     <GameScope>
       <StationPanel
         station={{ a: { target: 'ms' } }}
-        missions={{ progress: { dist: 120, orbs: 4 }, completed: [] }}
+        missions={{
+          loading: false,
+          data: [
+            { missionKey: 'dist', title: 'Distance Runner', description: 'Run 300 m in Bubble Run', eventType: 'run_distance_m', targetValue: 300, rewardCoins: 100, progressValue: 120, available: true },
+            { missionKey: 'orbs', title: 'Orb Collector', description: 'Collect 15 orbs', eventType: 'orb_collected', targetValue: 15, rewardCoins: 80, progressValue: 4, available: true },
+            { missionKey: 'hits', title: 'Arena Fighter', description: 'Land 20 hits', eventType: 'arena_hit_confirmed', targetValue: 20, rewardCoins: 150, progressValue: 0, available: false },
+            { missionKey: 'pk', title: 'Player Hunter', description: 'Defeat one player', eventType: 'arena_player_defeated', targetValue: 1, rewardCoins: 250, progressValue: 0, available: false }
+          ]
+        }}
       />
     </GameScope>
   );
-  expect(screen.getByText('Distance: 120/300')).toBeInTheDocument();
-  expect(screen.getByText('Orbs: 4/15')).toBeInTheDocument();
-  expect(screen.getAllByText('Unavailable: multiplayer combat is not implemented.')).toHaveLength(2);
+  expect(screen.getByText('120/300 m')).toBeInTheDocument();
+  expect(screen.getByText('4/15')).toBeInTheDocument();
+  expect(screen.getAllByText('Arena combat unavailable')).toHaveLength(2);
+  expect(screen.getByRole('progressbar', { name: 'Distance Runner progress' })).toHaveAttribute('aria-valuenow', '120');
+  expect(screen.getByText('Run 300 m in Bubble Run')).toBeInTheDocument();
+});
+
+test('mission completion pulse applies only while a mission is recently completed', () => {
+  const mission = {
+    missionKey: 'dist',
+    title: 'Distance Runner',
+    description: 'Run 300 m in Bubble Run',
+    eventType: 'run_distance_m',
+    targetValue: 300,
+    rewardCoins: 100,
+    progressValue: 300,
+    available: true
+  };
+  const { rerender } = renderGame(
+    <StationPanel station={{ a: { target: 'ms' } }} missions={{ data: [mission], recentlyCompleted: [] }} />
+  );
+  const progress = screen.getByRole('progressbar', { name: 'Distance Runner progress' });
+  const card = progress.parentElement;
+  const incompleteClassName = card.className;
+
+  rerender(
+    <GameScope>
+      <StationPanel station={{ a: { target: 'ms' } }} missions={{ data: [mission], recentlyCompleted: ['dist'] }} />
+    </GameScope>
+  );
+  const completedCard = screen.getByRole('progressbar', { name: 'Distance Runner progress' }).parentElement;
+  const styles = Array.from(document.querySelectorAll('style[data-styled]')).map(style => style.textContent).join('\n');
+  expect(completedCard.className).not.toBe(incompleteClassName);
+  expect(styles).toMatch(/animation:[^;]*700ms ease-out/);
+  expect(styles).toMatch(/prefers-reduced-motion:\s*reduce/);
+
+  rerender(
+    <GameScope>
+      <StationPanel station={{ a: { target: 'ms' } }} missions={{ data: [mission], recentlyCompleted: [] }} />
+    </GameScope>
+  );
+  expect(screen.getByRole('progressbar', { name: 'Distance Runner progress' }).parentElement.className).toBe(incompleteClassName);
+});
+
+test('mission station shows loading, retryable API errors, and empty states', () => {
+  const onRetryMissions = jest.fn();
+  const { rerender } = renderGame(<StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: true, data: [] }} onRetryMissions={onRetryMissions} />);
+  expect(screen.getByText('Loading missions…')).toBeInTheDocument();
+  rerender(<GameScope><StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: false, error: 'Offline', data: [] }} onRetryMissions={onRetryMissions} /></GameScope>);
+  expect(screen.getByRole('alert')).toHaveTextContent('Offline');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry missions' }));
+  expect(onRetryMissions).toHaveBeenCalledTimes(1);
+  rerender(<GameScope><StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: false, data: [] }} /></GameScope>);
+  expect(screen.getByText('No missions are available.')).toBeInTheDocument();
+});
+
+test('shop catalogs show loading, retry errors, and empty results', async () => {
+  global.fetch.mockReset()
+    .mockRejectedValueOnce(new Error('Catalog unavailable.'))
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) });
+  renderGame(<StationPanel station={{ a: { target: 'wps' } }} />);
+
+  expect(screen.getByText('Loading weapon catalog…')).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Catalog unavailable.');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText('No weapons available.')).toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledTimes(2);
 });

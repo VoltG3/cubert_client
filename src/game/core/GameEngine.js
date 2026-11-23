@@ -1,21 +1,23 @@
 import { MAPD } from '../data/maps';
 import { ST } from '../data/stations';
-import { drawHat, drawWeapon } from './GameEquipment';
+import { drawHat } from './GameEquipment';
 import GameAudio from './GameAudio';
 
 const STEP = 1 / 60;
 const SCENES = ['lobby', 'arena', 'run'];
 const JUMP_KEYS = new Set(['Space', 'ArrowUp', 'KeyW']);
 const TEXT_INPUTS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+const PLAYER_COLOR = /^#[0-9a-fA-F]{6}$/;
 
 export default class GameEngine {
-  constructor(canvas, { onChange = () => {}, onStationInteract = () => {}, audio = new GameAudio() } = {}) {
+  constructor(canvas, { onChange = () => {}, onStationInteract = () => {}, onOrbCollected = () => {}, audio = new GameAudio() } = {}) {
     if (!canvas) throw new Error('GameEngine requires a canvas');
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     if (!this.ctx) throw new Error('Canvas 2D context is unavailable');
     this.onChange = onChange;
     this.onStationInteract = onStationInteract;
+    this.onOrbCollected = onOrbCollected;
     this.audio = audio;
     this.muted = false;
     this.inputBlocked = false;
@@ -27,6 +29,8 @@ export default class GameEngine {
     this.keys = new Set();
     this.scene = 'lobby';
     this.name = 'Duck';
+    this.playerColor = '#0ff';
+    this.catalog = null;
     this.coins = 0;
     this.equipment = { weapon: 'fist', hat: 'none' };
     this.remotePlayers = [];
@@ -36,8 +40,11 @@ export default class GameEngine {
     this.toastUntil = 0;
     this.lastPublishFrame = -Infinity;
     this.runDistance = 0;
+    this.runDistancePixels = 0;
+    this.lastRunX = 0;
     this.lastMilestone = 0;
     this.orbsCollected = 0;
+    this.nextOrbId = 1;
     this.generationX = 500;
     this.orbs = [];
     this.obstacles = [];
@@ -56,7 +63,7 @@ export default class GameEngine {
   }
 
   makePlayer() {
-    return { x: 150, y: 0, vx: 0, vy: 0, health: 100, maxHealth: 100, jumps: 2, face: 1, invulnerable: 0 };
+    return { x: 150, y: 0, vx: 0, vy: 0, health: 100, maxHealth: 100, jumps: 2, face: 1, invulnerable: 0, trail: [] };
   }
 
   get width() {
@@ -99,6 +106,17 @@ export default class GameEngine {
     this.render();
   }
 
+  setPlayerColor(color) {
+    if (typeof color !== 'string' || !PLAYER_COLOR.test(color)) return false;
+    this.playerColor = color;
+    this.render();
+    return true;
+  }
+
+  setCatalog(catalog) {
+    this.catalog = catalog && typeof catalog === 'object' ? catalog : null;
+  }
+
   setOrbsCollected(count) {
     if (!Number.isSafeInteger(count) || count < 0) return;
     this.orbsCollected = count;
@@ -109,7 +127,10 @@ export default class GameEngine {
     this.remotePlayers = Array.isArray(players) ? players.filter(player => (
       player && Number.isFinite(player.x) && Number.isFinite(player.y) &&
       typeof player.username === 'string' && SCENES.includes(player.scene)
-    )) : [];
+    )).map(player => ({
+      ...player,
+      playerColor: typeof player.playerColor === 'string' && PLAYER_COLOR.test(player.playerColor) ? player.playerColor : '#f0f'
+    })) : [];
     const activeIds = new Set();
     this.remotePlayers.forEach(player => {
       const id = String(player.id);
@@ -246,12 +267,16 @@ export default class GameEngine {
 
   changeScene(scene, reset = true) {
     this.scene = scene;
+    if (this.audio && typeof this.audio.setScene === 'function') this.audio.setScene(scene);
     if (reset) {
       this.player = this.makePlayer();
       this.player.x = scene === 'lobby' ? 150 : 100;
       this.camera = 0;
       this.runDistance = 0;
+      this.runDistancePixels = 0;
+      this.lastRunX = scene === 'run' ? this.player.x : 0;
       this.lastMilestone = 0;
+      this.nextOrbId = 1;
     }
     this.player.y = this.groundY() - 10;
     this.player.jumps = 2;
@@ -298,6 +323,11 @@ export default class GameEngine {
     const targetCamera = this.width < worldWidth ? Math.max(0, Math.min(worldWidth - this.width, player.x - this.width / 3)) : (worldWidth - this.width) / 2;
     this.camera += (targetCamera - this.camera) * 0.12;
     if (player.invulnerable > 0) player.invulnerable -= 1;
+    player.trail = player.trail.map(sample => ({ ...sample, a: sample.a - 0.05 })).filter(sample => sample.a > 0);
+    if (Math.abs(player.vx) > 0.1 || Math.abs(player.vy) > 0.1) {
+      player.trail.push({ x: player.x, y: player.y, a: 0.5 });
+      if (player.trail.length > 10) player.trail.splice(0, player.trail.length - 10);
+    }
     if (this.scene === 'run') this.updateRun();
   }
 
@@ -324,19 +354,27 @@ export default class GameEngine {
 
   updateRun() {
     const ground = this.groundY();
-    const distance = Math.max(0, Math.floor((this.player.x - 100) / 10));
+    this.runDistancePixels += Math.max(0, this.player.x - this.lastRunX);
+    this.lastRunX = this.player.x;
+    const distance = Math.floor(this.runDistancePixels / 10);
     this.runDistance = distance;
     const milestone = Math.floor(distance / 300);
     if (milestone > this.lastMilestone) {
-      this.coins += 10;
+      this.coins += (milestone - this.lastMilestone) * 10;
       this.lastMilestone = milestone;
       this.showToast(`🏃 ${milestone * 300} m · +10 duckcoins`);
     }
     while (this.generationX < this.camera + this.width + 600) {
       this.generationX += 180 + Math.random() * 240;
-      this.obstacles.push({ x: this.generationX + 60, height: Math.random() < 0.5 ? 18 : 44 });
+      const height = Math.random() < 0.5 ? 18 : 44;
+      this.obstacles.push({
+        x: this.generationX + 60,
+        height,
+        color: height > 40 ? '#f90' : '#f05',
+        damage: height > 40 ? 30 : 25
+      });
       if (Math.random() < 0.55) {
-        this.orbs.push({ x: this.generationX + 120, y: ground - 60 - Math.random() * 110 });
+        this.orbs.push({ id: `orb-${this.nextOrbId++}`, x: this.generationX + 120, y: ground - 60 - Math.random() * 110 });
       }
     }
     this.orbs = this.orbs.filter(orb => {
@@ -345,6 +383,7 @@ export default class GameEngine {
         this.orbsCollected += 1;
         this.playSound('coin');
         this.showToast('🦆 +1 duckcoin');
+        this.onOrbCollected({ pickupId: orb.id || `orb-${this.nextOrbId++}`, distanceMeters: this.runDistance });
         return false;
       }
       return orb.x > this.camera - 100;
@@ -352,7 +391,8 @@ export default class GameEngine {
     this.obstacles.forEach(obstacle => {
       const top = ground - obstacle.height;
       if (this.player.invulnerable === 0 && Math.abs(obstacle.x - this.player.x) < 21 && this.player.y + 10 > top + 3) {
-        this.player.health = Math.max(0, this.player.health - 25);
+        const damage = obstacle.damage === undefined ? (obstacle.height > 40 ? 30 : 25) : obstacle.damage;
+        this.player.health = Math.max(0, this.player.health - damage);
         this.player.invulnerable = 30;
         this.playSound('hurt');
         this.showToast('Spike hit · jump to avoid obstacles');
@@ -404,7 +444,6 @@ export default class GameEngine {
     ctx.moveTo(0, ground);
     ctx.lineTo(width, ground);
     ctx.stroke();
-    drawWeapon(ctx, this.equipment.weapon, this.player.x - this.camera, ground + 30);
   }
 
   drawBackground(ctx, width, height) {
@@ -480,9 +519,10 @@ export default class GameEngine {
     this.obstacles.forEach(obstacle => {
       const x = obstacle.x - this.camera;
       const top = ground - obstacle.height;
-      ctx.fillStyle = '#f05';
+      const color = obstacle.color || (obstacle.height > 40 ? '#f90' : '#f05');
+      ctx.fillStyle = color;
       ctx.shadowBlur = 8;
-      ctx.shadowColor = '#f05';
+      ctx.shadowColor = color;
       ctx.beginPath();
       ctx.moveTo(x - 12, ground);
       ctx.lineTo(x, top);
@@ -505,16 +545,12 @@ export default class GameEngine {
       const y = this.groundY() - position.y;
       ctx.save();
       ctx.shadowBlur = 12;
-      ctx.shadowColor = '#f0f';
-      ctx.fillStyle = '#f0f';
-      ctx.beginPath();
-      ctx.ellipse(x, y, 11, 10, 0, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.shadowColor = player.playerColor;
+      ctx.fillStyle = player.playerColor;
+      ctx.fillRect(x - 10, y - 10, 20, 20);
       ctx.shadowBlur = 0;
       ctx.fillStyle = '#111';
-      ctx.beginPath();
-      ctx.arc(x + player.face * 4, y - 3, 2, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(x + (player.face > 0 ? 2 : -6), y - 4, 4, 4);
       ctx.fillStyle = '#fd0';
       ctx.beginPath();
       ctx.moveTo(x + player.face * 8, y + 1);
@@ -532,19 +568,23 @@ export default class GameEngine {
   drawPlayer(ctx) {
     const x = this.player.x - this.camera;
     const y = this.player.y;
+    if (this.player.trail.length > 0) {
+      ctx.save();
+      this.player.trail.forEach(sample => {
+        ctx.fillStyle = `rgba(0,255,255,${sample.a})`;
+        ctx.fillRect(sample.x - this.camera - 10, sample.y - 10, 20, 20);
+      });
+      ctx.restore();
+    }
+    if (this.player.invulnerable > 0 && this.player.invulnerable % 4 >= 2) return;
     ctx.save();
-    ctx.globalAlpha = this.player.invulnerable > 0 && this.player.invulnerable % 4 < 2 ? 0.4 : 1;
     ctx.shadowBlur = 14;
-    ctx.shadowColor = '#0ff';
-    ctx.fillStyle = '#0ff';
-    ctx.beginPath();
-    ctx.ellipse(x, y, 11, 10, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.shadowColor = this.playerColor;
+    ctx.fillStyle = this.playerColor;
+    ctx.fillRect(x - 10, y - 10, 20, 20);
     ctx.shadowBlur = 0;
     ctx.fillStyle = '#111';
-    ctx.beginPath();
-    ctx.arc(x + this.player.face * 4, y - 3, 2, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.fillRect(x + (this.player.face > 0 ? 2 : -6), y - 4, 4, 4);
     ctx.fillStyle = '#fd0';
     ctx.beginPath();
     ctx.moveTo(x + this.player.face * 8, y + 1);

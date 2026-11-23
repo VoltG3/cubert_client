@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import styled from 'styled-components';
 import { GameButton } from '../styles';
 
@@ -34,14 +34,39 @@ export const ModalCard = styled.div`
 
 export default function GameModal({ open = false, title, children, onClose }) {
   const titleId = useId();
+  const panelRef = useRef(null);
+  const closeRef = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const previousFocus = document.activeElement;
+    if (closeRef.current) closeRef.current.focus();
+    return () => {
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, [open]);
+
   function handleKeyDown(event) {
     if (event.key === 'Escape' && onClose) { event.stopPropagation(); onClose(); }
+    if (event.key !== 'Tab' || !panelRef.current) return;
+    const focusable = panelRef.current.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])');
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!first) {
+      event.preventDefault();
+      panelRef.current.focus();
+    } else if (event.shiftKey && (document.activeElement === first || document.activeElement === panelRef.current)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === panelRef.current)) {
+      event.preventDefault();
+      first.focus();
+    }
   }
   if (!open) return null;
   return (
     <Overlay>
-      <Panel role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
-        <Header><span id={titleId}>{title}</span><Close $danger aria-label="Close" onClick={onClose}>X</Close></Header>
+      <Panel ref={panelRef} role="dialog" tabIndex="-1" aria-modal="true" aria-labelledby={titleId} onKeyDown={handleKeyDown}>
+        <Header><span id={titleId}>{title}</span><Close ref={closeRef} $danger aria-label="Close" onClick={onClose}>X</Close></Header>
         {children}
       </Panel>
     </Overlay>

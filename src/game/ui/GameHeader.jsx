@@ -37,7 +37,7 @@ const RoomInfo = styled.div`color: ${({ theme }) => theme.colors.gold}; min-widt
 const Actions = styled.div`display: flex; gap: 6px; align-items: center;`;
 const HeaderButton = styled(GameButton)`margin: 0; padding: 5px 9px; font-size: 11px;`;
 
-export default function GameHeader({ user, onExpired, onLogout, roomId, playerCount = 0, onLeaveRoom, isGameActive = false, multiplayerStatus = '', muted = false, onToggleSound }) {
+export default function GameHeader({ user, onExpired, onLogout, roomId, playerCount = 0, onLeaveRoom, onLeaveScene, scene = 'lobby', isGameActive = false, multiplayerStatus = '', muted = false, onToggleSound }) {
   const [users, setUsers] = useState(null);
   const [presenceStatus, setPresenceStatus] = useState('connecting');
 
@@ -94,7 +94,9 @@ export default function GameHeader({ user, onExpired, onLogout, roomId, playerCo
       <RoomInfo>{roomId ? `Room ${roomId} · ${playerCount}/8` : multiplayerStatus}</RoomInfo>
       <Actions>
         <HeaderButton aria-label={muted ? 'Turn sound on' : 'Mute sound'} onClick={onToggleSound}>{muted ? '🔇 Sound off' : '🔊 Sound on'}</HeaderButton>
-        {isGameActive && <HeaderButton onClick={onLeaveRoom}>Leave room</HeaderButton>}
+        {isGameActive && (scene === 'arena' || scene === 'run'
+          ? <HeaderButton onClick={onLeaveScene}>{scene === 'arena' ? 'Leave Arena' : 'Leave Bubble Run'}</HeaderButton>
+          : <HeaderButton onClick={onLeaveRoom}>Leave room</HeaderButton>)}
         <HeaderButton $danger onClick={onLogout}>Log out</HeaderButton>
       </Actions>
     </HeaderBar>

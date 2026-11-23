@@ -2,8 +2,10 @@
 
 ## Stage 1: HTML Inventory
 
-The original prototype is kept in `src/game/BubbleRunner.html` as a reference;
-it is not an executable production React game engine.
+The compact prototype snapshot is kept in `src/game/BubbleRunner.html`; the
+authoritative original used for this parity stage is
+`/home/l470/Downloads/cuberts/Bubble.Runner_.Duck.Lobby.9.html`. Neither is an
+executable production React game engine.
 
 - Screens: title menu, five public rooms, and a private room; the `lobby`,
   `arena`, and `run` scenes; canvas and camera.
@@ -37,9 +39,10 @@ must not be silently overwritten.
    without changing the game balance.
 4. Game engine foundation — Canvas loop, fixed-step movement, double jump,
    `lobby`/`arena`/`run` scenes, platforms, and a simple Bubble Run.
-5. Progress persistence and multiplayer — `player_progress` table, coin,
-   inventory, equipment, and mission progress loading/saving; authenticated
-   Socket.IO rooms and player positions; rooms can hold up to eight players.
+5. Progress persistence and multiplayer — legacy `player_progress` for
+   equipment, separate server wallet/owned items and mission progress;
+   authenticated Socket.IO rooms and player positions; rooms can hold up to
+   eight players.
 
 The game is not yet a complete migration of the prototype. The left-aligned
 Canvas HUD shows duckcoins, health, scene/room status, and manual save; the sound
@@ -48,17 +51,23 @@ collecting orbs, taking damage, shop actions, mission rewards, and saving; a
 looping background melody and effects unlock after a user gesture, and `M` or
 the header button toggles mute. Hat and weapon shop stations open catalogs; hat
 cards preview the duck wearing each hat, hat purchases equip immediately, and
-equipment choices persist in `player_inventory` and `player_equpement`. The
-Canvas draws the local duck's equipped hat and weapon icon below the ground line;
+server-owned items are recorded in `player_owned_items`; equipped choices are
+saved in `player_equpement`.
+Canvas draws the local duck's equipped hat and weapon icon beside the player;
 star points are scattered across the scene and bubbles rise in background lanes.
-Distance and orb missions track progress and grant their configured coin
-rewards. Hit and player-defeat missions are explicitly unavailable because
-arena combat is not implemented; the arena is currently a solo practice scene.
+Distance and orb missions load from MySQL and update through authenticated,
+sequenced run-session events. The API checks monotonic distance against session
+time (50 m/s ceiling above the current fixed-step engine's 48 m/s maximum), records
+event/pickup receipts, and awards repeatable mission rewards and distance coins
+transactionally. Hit and player-defeat missions remain visible
+but unavailable because arena combat is not implemented; client requests
+cannot submit arena progress.
 Chat, combat sounds, and full obstacle/progression balancing also remain
 incomplete. The existing `brduck`
 storage is not read or modified. Multiplayer transports player positions and
-room presence, but physics and coin totals are still controlled by the client
-and are not protected against cheating. Rooms are stored in process memory;
+room presence, but movement and orb-collision simulation are still controlled
+by the client; session/rate plausibility checks are not a full anti-cheat
+simulation. Rooms are stored in process memory;
 logout and clean disconnects remove rooms and update `multiplayer_sessions`.
 An unexpected API restart can leave a stale room entry in the database. RAF,
 keyboard listeners, SSE, and Socket.IO connections are cleaned up on logout or
@@ -88,12 +97,13 @@ src/
 
 `App` verifies the session and mounts `Dashboard` only after server
 confirmation; `Dashboard` opens a unified `BubbleRunner` game view. `GameHeader`
-shows the account, presence, room player count, and sign-out action. The progress
-API loads and saves coins, inventory, equipment, and mission state. `GameEngine`
-dispatches E-key station interactions: shop and mission stations open
-`StationPanel`, while arena and Bubble Run stations switch scenes. Shop actions
-update the authenticated progress API; supported run/orb mission milestones
-update progress and reward coins. `GameHeader` offers a leave action for both
+shows the account, presence, room player count, and sign-out action. The
+authenticated progress API returns the server wallet and verified owned items;
+the client can save only equipment already owned. `GameEngine` dispatches E-key
+station interactions: shop and mission stations open `StationPanel`, while
+arena and Bubble Run stations switch scenes. Shop purchases debit the server
+wallet transactionally, and run/orb events update server mission progress.
+`GameHeader` offers a leave action for both
 single-player and multiplayer games, returning to the title screen after saving
 progress; only an actual multiplayer room sends `room:leave`. The header occupies
 its own row above the Canvas stage so it does not cover the HUD. Position updates
@@ -104,20 +114,93 @@ horizontal camera framing remains local to each player.
 
 ## Commands and Verification
 
-From the `cubert_api` directory: `npm run db:migrate` and `npm test`. From the
-`cubert_client` directory: `npm test -- --runInBand` and `npm run build`. The
-API's 3 integration tests and the client's 6 suites (39 tests) pass. The
-production build succeeds with a 218 KiB main JavaScript bundle and a separate
-35 KiB lazy-loaded dashboard bundle. The Socket.IO room flow was tested in a
-Node integration test; two real browsers were not tested manually.
+From the `cubert_api` directory: `npm run db:migrate`, `npm run db:seed`, and
+`npm test`. The API's 7 test cases pass, including live MySQL mission, wallet,
+purchase, catalog, profile, and Socket.IO integration checks. From the
+`cubert_client` directory: `npm test -- --runInBand` and `npm run build`; 8
+suites/55 tests pass and the production build succeeds with a 218 KiB main
+JavaScript bundle. Re-running migrations produced no duplicate rows. Two real
+browsers and screenshots were not tested manually.
 
 ## Multiplayer Limitations and Follow-up Work
 
 The API authenticates Socket.IO with the existing session cookie, assigns player
 identity, limits rooms to eight players, and validates position format and
 update rate. Position Y is measured from the ground line, not the sender's
-viewport origin. However, game physics, purchases, and coin gains are calculated on
-the client; this is not a server-authoritative anti-cheat solution. Arena
-combat, combat-based mission progress, and chat still need implementation.
+viewport origin. Purchases, wallet balances, and mission rewards are now
+server-managed; the legacy coin/inventory JSON is retained but is not trusted.
+Bubble Run still reports client-simulated movement and collisions, so the
+time/distance checks, session sequence, and idempotent receipts reduce replay
+and implausible events but cannot prove every movement or orb pickup without a
+server simulation. Arena combat, combat-based mission progress, and chat still
+need implementation.
 Production deployment must provide a WebSocket reverse proxy for
 `/api/socket.io` and HTTPS.
+
+## Catalog, Purchase, and Mission Trust Boundary
+
+Weapon and hat listings come from the API catalog. `POST /api/game/purchase`
+checks active catalog price, wallet balance, and item ownership in a database
+transaction; `player_owned_items` is authoritative, and equipment updates are
+restricted to owned catalog items. `PUT /api/game/progress` rejects client
+balances, inventory, and mission progress.
+
+Existing `player_progress.coins` and `player_inventory` values are preserved as
+legacy data but are not imported as trusted state: the live legacy coin sum was
+441, while the three authenticated server wallets started at zero. Existing
+equipment is sanitized to starter items until the user obtains server-recorded
+ownership. This deliberately avoids trusting client-controlled historical
+values; a separate verified compensation/import policy would be required to
+redeem them.
+
+Weapon rows also identify their intended synthesized attack sound, but
+`GameEngine` has no weapon attack path to trigger those sounds. The mapping is
+catalog metadata only; combat audio is not implemented.
+
+## Prototype Parity Audit and Rendering Follow-up
+
+`PROTOTYPE_PARITY_AUDIT.md` records current client behavior and live `cubert`
+table counts. The authoritative `Bubble.Runner_.Duck.Lobby.9.html` was found at
+`/home/l470/Downloads/cuberts/`; it confirms the static map coordinates and
+defines weighted Bubble Run patterns that differ from the checked-in compact
+snapshot's 50/50 two-spike generator. Those weights are stored as inactive
+configuration, and the active generator remains unchanged pending owner
+confirmation.
+
+`GameEngine` renders local and remote bodies as glowing 20×20 squares with 4×4
+eyes, preserves the current longer beak, adds a bounded fading cyan movement
+trail and invulnerability blinking, and places the local weapon beside the duck.
+The authenticated profile API persists validated player colors; Socket.IO reads
+the account color on each room connection and sends it to remote renderers.
+
+## Database Catalog, Profile, and Mission Migration
+
+The API now has versioned, reversible catalog/profile/sound migrations and
+separate idempotent seed files. New tables catalog the 26 requested game object
+keys, nine categories, three levels, static lobby/arena placements, eight
+inactive original run-generation patterns, and player colors. The existing
+`sounds` table contains all 13 exact prototype SFX recipes plus a separate
+background music sequence; the three existing weapon sound records were
+canonicalized in place without changing their referenced IDs. Read-only catalog
+routes expose objects, levels/placements, generation patterns, sounds, and music;
+profile reads/updates use only the authenticated account ID.
+
+Migrations `006-missions.sql` and `007-server-wallet.sql` add four mission
+definitions, per-player progress, run sessions, unique event/pickup receipts,
+reward history, a server wallet, and a separate owned-item ledger. The existing
+legacy coin/inventory JSON remains untouched; three wallets were initialized
+with zero rather than importing unverified values. The `cubert-before-missions.sql`
+backup (40,742 bytes) was created before these migrations. `StationPanel` renders
+database missions with progress bars, unavailable PvP states, and a retry path.
+
+`GameCatalogService` and `AudioCatalogService` cache server results and return
+explicit fallback errors; startup UI reports catalog loading/fallback state,
+and the audio engine continues using its original local synthesis if the API is
+unavailable. The verified table names, exact row counts, migration/seed command
+results, and backup path are recorded in `PROTOTYPE_PARITY_AUDIT.md`. Weighted
+patterns remain inactive and no run-distribution, combat, hazard, or chat
+runtime behavior was activated by the schema migration. The run service limits
+session starts, enforces event ordering and elapsed-distance bounds, and stores
+idempotency receipts; it cannot validate the client physics itself. PvP mission
+progress is only exposed through the internal server-confirmed service and is
+not reachable through the client event route.

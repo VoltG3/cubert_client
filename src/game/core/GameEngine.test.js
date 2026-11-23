@@ -6,8 +6,10 @@ function makeCanvas(width = 800, height = 600) {
     beginPath: jest.fn(),
     arc: jest.fn(),
     ellipse: jest.fn(),
-    fill: jest.fn(),
-    fillRect: jest.fn(),
+    fillStyles: [],
+    fillRectStyles: [],
+    fill: jest.fn(function recordFillStyle() { this.fillStyles.push(this.fillStyle); }),
+    fillRect: jest.fn(function recordFillRectStyle(...args) { this.fillRectStyles.push({ args, fillStyle: this.fillStyle }); }),
     stroke: jest.fn(),
     strokeRect: jest.fn(),
     moveTo: jest.fn(),
@@ -77,7 +79,8 @@ test('activates shop stations and enters the arena and Bubble Run scenes', () =>
 
 test('blocks game controls while a station panel is open and tracks collected orbs', () => {
   const onChange = jest.fn();
-  const engine = new GameEngine(makeCanvas(), { onChange });
+  const onOrbCollected = jest.fn();
+  const engine = new GameEngine(makeCanvas(), { onChange, onOrbCollected });
   engine.start('lobby');
   engine.setInputBlocked(true);
   engine.handleKeyDown({ code: 'Space', preventDefault: jest.fn(), target: { tagName: 'BODY' } });
@@ -86,10 +89,36 @@ test('blocks game controls while a station panel is open and tracks collected or
   engine.changeScene('run');
   engine.player.x = 200;
   engine.player.y = engine.groundY() - 10;
+  engine.generationX = 5000;
   engine.orbs = [{ x: 200, y: engine.player.y }];
   engine.updateRun();
   expect(engine.orbsCollected).toBe(1);
+  expect(onOrbCollected).toHaveBeenCalledWith({ pickupId: 'orb-1', distanceMeters: 10 });
   expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ orbsCollected: 1 }));
+  engine.destroy();
+});
+
+test('counts only monotonic forward Bubble Run distance and awards every crossed local milestone', () => {
+  const engine = new GameEngine(makeCanvas());
+  engine.changeScene('run');
+  engine.player.x = 200;
+  engine.updateRun();
+  expect(engine.runDistance).toBe(10);
+
+  engine.player.x = 150;
+  engine.updateRun();
+  expect(engine.runDistance).toBe(10);
+  engine.player.x = 200;
+  engine.updateRun();
+  expect(engine.runDistance).toBe(15);
+
+  engine.runDistancePixels = 2990;
+  engine.runDistance = 299;
+  engine.lastRunX = engine.player.x;
+  engine.player.x += 20;
+  engine.updateRun();
+  expect(engine.runDistance).toBe(301);
+  expect(engine.coins).toBe(10);
   engine.destroy();
 });
 
@@ -187,15 +216,138 @@ test('twinkles stars slowly and draws the original bubble loop', () => {
   engine.destroy();
 });
 
-test('renders the default Fists weapon and the equipped hat on the local duck', () => {
+test('renders the equipped hat without drawing the equipped weapon on the local duck', () => {
   const canvas = makeCanvas();
   const engine = new GameEngine(canvas);
   engine.start('lobby', 'Alice');
-  expect(canvas.ctx.fillText).toHaveBeenCalledWith('👊', expect.any(Number), expect.any(Number));
 
   engine.setEquipment({ weapon: 'sword', hat: 'cap' });
   expect(canvas.ctx.fillText).toHaveBeenCalledWith('🧢', expect.any(Number), expect.any(Number));
-  expect(canvas.ctx.fillText).toHaveBeenCalledWith('🗡️', expect.any(Number), expect.any(Number));
+  expect(canvas.ctx.fillText).not.toHaveBeenCalledWith('👊', expect.any(Number), expect.any(Number));
+  expect(canvas.ctx.fillText).not.toHaveBeenCalledWith('🗡️', expect.any(Number), expect.any(Number));
+  engine.destroy();
+});
+
+test('renders square local and remote ducks with the existing long beak and no attached weapon', () => {
+  const canvas = makeCanvas();
+  const engine = new GameEngine(canvas);
+  engine.player.x = 150;
+  engine.player.y = 100;
+  canvas.ctx.fillRect.mockClear();
+  canvas.ctx.fillRectStyles.length = 0;
+  engine.drawPlayer(canvas.ctx);
+
+  expect(canvas.ctx.fillRect).toHaveBeenNthCalledWith(1, 140, 90, 20, 20);
+  expect(canvas.ctx.fillRect).toHaveBeenNthCalledWith(2, 152, 96, 4, 4);
+  expect(canvas.ctx.lineTo).toHaveBeenCalledWith(165, 103);
+  expect(canvas.ctx.fillText).not.toHaveBeenCalledWith('👊', expect.any(Number), expect.any(Number));
+
+  engine.setRemotePlayers([{ id: 2, username: 'Bob', x: 220, y: 100, face: -1, scene: 'lobby' }]);
+  canvas.ctx.fillRect.mockClear();
+  canvas.ctx.fillRectStyles.length = 0;
+  engine.drawRemotePlayers(canvas.ctx);
+  expect(canvas.ctx.fillRect).toHaveBeenNthCalledWith(1, 210, 430, 20, 20);
+  expect(canvas.ctx.fillRect).toHaveBeenNthCalledWith(2, 214, 436, 4, 4);
+  expect(canvas.ctx.lineTo).toHaveBeenCalledWith(205, 443);
+  engine.destroy();
+});
+
+test('uses validated persisted player colors for local and remote duck bodies', () => {
+  const canvas = makeCanvas();
+  const engine = new GameEngine(canvas);
+  expect(engine.setPlayerColor('#a1b2c3')).toBe(true);
+  expect(engine.setPlayerColor('red')).toBe(false);
+  engine.drawPlayer(canvas.ctx);
+  expect(canvas.ctx.fillRectStyles.find(entry => entry.args[2] === 20 && entry.args[3] === 20).fillStyle).toBe('#a1b2c3');
+
+  engine.setRemotePlayers([{ id: 2, username: 'Bob', x: 220, y: 100, face: -1, scene: 'lobby', playerColor: '#123ABC' }]);
+  canvas.ctx.fillRectStyles.length = 0;
+  engine.drawRemotePlayers(canvas.ctx);
+  expect(canvas.ctx.fillRectStyles.find(entry => entry.args[2] === 20 && entry.args[3] === 20).fillStyle).toBe('#123ABC');
+  engine.destroy();
+});
+
+test('keeps a fading movement trail bounded, draws cyan square afterimages, and removes expired samples', () => {
+  const canvas = makeCanvas();
+  const engine = new GameEngine(canvas);
+  engine.player.x = 100;
+  engine.player.y = 100;
+  engine.player.trail = [{ x: 999, y: 100, a: 0.05 }, { x: 40, y: 70, a: 0.5 }];
+  engine.update();
+
+  expect(engine.player.trail).toHaveLength(2);
+  expect(engine.player.trail.some(sample => sample.x === 999)).toBe(false);
+  expect(engine.player.trail.find(sample => sample.x === 40).a).toBeCloseTo(0.45);
+  engine.player.trail = [{ x: 50, y: 60, a: 0.25 }];
+  engine.camera = 10;
+  canvas.ctx.fillRect.mockClear();
+  canvas.ctx.fillRectStyles.length = 0;
+  engine.drawPlayer(canvas.ctx);
+  expect(canvas.ctx.fillRect).toHaveBeenNthCalledWith(1, 30, 50, 20, 20);
+  expect(canvas.ctx.fillRectStyles[0].fillStyle).toBe('rgba(0,255,255,0.25)');
+
+  engine.player.vx = 2;
+  for (let index = 0; index < 15; index += 1) engine.update();
+  expect(engine.player.trail.length).toBeLessThanOrEqual(10);
+  engine.destroy();
+});
+
+test('blinks the local duck during invulnerability instead of fading its body', () => {
+  const canvas = makeCanvas();
+  const engine = new GameEngine(canvas);
+  engine.player.x = 150;
+  engine.player.y = 100;
+  engine.player.invulnerable = 2;
+  engine.drawPlayer(canvas.ctx);
+  expect(canvas.ctx.fillRect).not.toHaveBeenCalledWith(140, 90, 20, 20);
+
+  engine.player.invulnerable = 1;
+  engine.drawPlayer(canvas.ctx);
+  expect(canvas.ctx.fillRect).toHaveBeenCalledWith(140, 90, 20, 20);
+  engine.destroy();
+});
+
+test('renders low red and tall orange run spikes with their distinct damage values', () => {
+  const canvas = makeCanvas();
+  const engine = new GameEngine(canvas);
+  engine.obstacles = [{ x: 300, height: 18, color: '#f05' }, { x: 400, height: 44, color: '#f90' }];
+  canvas.ctx.fillStyles.length = 0;
+  engine.drawRunObjects(canvas.ctx, engine.groundY());
+  expect(canvas.ctx.fillStyles).toEqual(['#f05', '#f90']);
+
+  engine.scene = 'run';
+  engine.generationX = 2000;
+  [[18, 25], [44, 30]].forEach(([height, damage]) => {
+    engine.player.x = 100;
+    engine.player.y = engine.groundY() - 10;
+    engine.player.health = 100;
+    engine.player.invulnerable = 0;
+    engine.obstacles = [{ x: 120, height, damage }];
+    engine.updateRun();
+    expect(engine.player.health).toBe(100 - damage);
+  });
+  engine.destroy();
+});
+
+test('generates low red spikes at 25 damage and tall orange spikes at 30 damage', () => {
+  const engine = new GameEngine(makeCanvas());
+  engine.scene = 'run';
+  [[0.1, 18, '#f05', 25], [0.9, 44, '#f90', 30]].forEach(([randomValue, height, color, damage]) => {
+    engine.obstacles = [];
+    engine.orbs = [];
+    engine.generationX = 500;
+    engine.player.x = 100;
+    const random = jest.spyOn(Math, 'random').mockReturnValue(randomValue);
+    try {
+      engine.updateRun();
+      expect(engine.obstacles.length).toBeGreaterThan(0);
+      expect(engine.obstacles.every(obstacle => (
+        obstacle.height === height && obstacle.color === color && obstacle.damage === damage
+      ))).toBe(true);
+    } finally {
+      random.mockRestore();
+    }
+  });
   engine.destroy();
 });
 

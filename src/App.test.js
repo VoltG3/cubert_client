@@ -82,6 +82,7 @@ test('does not show the dashboard on a direct URL while session verification is 
 test('returns to login when a disconnected presence stream reveals an expired session', async () => {
   global.fetch = jest.fn()
     .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) })
     .mockResolvedValueOnce({ ok: false, status: 401 });
   render(<App />);
@@ -96,6 +97,7 @@ test('returns to login when a disconnected presence stream reveals an expired se
 test('rechecks the session on focus without treating server errors as expiration', async () => {
   global.fetch = jest.fn()
     .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) })
     .mockResolvedValueOnce({ ok: false, status: 500 })
     .mockResolvedValueOnce({ ok: false, status: 401 });
@@ -120,6 +122,7 @@ test('renders login form', async () => {
 test('shows presence snapshots and connection status, and closes on logout', async () => {
   global.fetch = jest.fn()
     .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) })
     .mockResolvedValueOnce({ ok: true, status: 200 })
     .mockResolvedValueOnce({ ok: true });
@@ -151,6 +154,7 @@ test('opens presence after login and closes it on unmount', async () => {
   global.fetch = jest.fn()
     .mockResolvedValueOnce({ ok: false, status: 401 })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) });
   const { unmount } = render(<App />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled());

@@ -90,3 +90,26 @@ test('silently tolerates browsers without Web Audio support', () => {
     audio.destroy();
   }).not.toThrow();
 });
+
+test('plays database recipes and maps the legacy error name to err', () => {
+  const oscillator = {
+    frequency: { setValueAtTime: jest.fn(), exponentialRampToValueAtTime: jest.fn() },
+    connect: jest.fn(), start: jest.fn(), stop: jest.fn()
+  };
+  const gain = { gain: { setValueAtTime: jest.fn(), exponentialRampToValueAtTime: jest.fn() }, connect: jest.fn() };
+  const context = {
+    state: 'running', currentTime: 3, destination: {}, resume: jest.fn(), close: jest.fn(() => Promise.resolve()),
+    createOscillator: jest.fn(() => oscillator), createGain: jest.fn(() => gain)
+  };
+  const audio = new GameAudio({ AudioContext: jest.fn(() => context), setInterval: jest.fn(() => 1), clearInterval: jest.fn() });
+  audio.unlock();
+  audio.setCatalog({ sounds: [{
+    soundKey: 'err', aliases: ['error'], volume: 1, durationMs: 200,
+    recipe: { events: [{ kind: 'oscillator', frequency: 150, durationMs: 200, type: 'square', volume: 0.06 }] }
+  }] });
+  audio.play('error');
+  expect(oscillator.frequency.setValueAtTime).toHaveBeenCalledWith(150, 3);
+  expect(oscillator.start).toHaveBeenCalledWith(3);
+  expect(oscillator.stop).toHaveBeenCalledWith(3.2);
+  audio.destroy();
+});
