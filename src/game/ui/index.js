@@ -13,6 +13,7 @@ export { default as GameScope } from './GameScope';
 export { default as TitleScreen } from './TitleScreen';
 export { default as GameCanvas } from './GameCanvas';
 export { default as HUD } from './HUD';
+export { default as MissionTracker } from './MissionTracker';
 export { default as Hotbar } from './Hotbar';
 export { default as GameChat } from './GameChat';
 export { default as GameModal, ModalGrid, ModalCard } from './GameModal';

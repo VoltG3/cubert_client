@@ -22,6 +22,30 @@ function makeCanvas(width = 800, height = 600) {
   return { width, height, getContext: jest.fn(() => ctx), ctx };
 }
 
+function makeSharedWorld(roomId = 'lobby-1', chunks = []) {
+  return {
+    roomId,
+    connected: true,
+    world: {
+      worldId: 'world-1',
+      generatorVersion: 'cubert-chunks-v1',
+      config: { chunkWidth: 1024 }
+    },
+    chunks
+  };
+}
+
+function makeWorldChunk(chunkIndex, objects = []) {
+  return {
+    worldId: 'world-1',
+    generatorVersion: 'cubert-chunks-v1',
+    chunkIndex,
+    startX: chunkIndex * 1024,
+    width: 1024,
+    objects
+  };
+}
+
 test('moves and double-jumps with the original fixed-frame physics', () => {
   const canvas = makeCanvas();
   const engine = new GameEngine(canvas);
@@ -98,7 +122,7 @@ test('blocks game controls while a station panel is open and tracks collected or
   engine.destroy();
 });
 
-test('counts only monotonic forward Bubble Run distance and awards every crossed local milestone', () => {
+test('counts only monotonic forward Bubble Run distance without locally crediting milestones', () => {
   const engine = new GameEngine(makeCanvas());
   engine.changeScene('run');
   engine.player.x = 200;
@@ -118,7 +142,8 @@ test('counts only monotonic forward Bubble Run distance and awards every crossed
   engine.player.x += 20;
   engine.updateRun();
   expect(engine.runDistance).toBe(301);
-  expect(engine.coins).toBe(10);
+  expect(engine.coins).toBe(0);
+  expect(engine.toastMessage).toBe('');
   engine.destroy();
 });
 
@@ -348,6 +373,81 @@ test('generates low red spikes at 25 damage and tall orange spikes at 30 damage'
       random.mockRestore();
     }
   });
+  engine.destroy();
+});
+
+test('renders server orb positions relative to the local ground and requests collection without local rewards', () => {
+  [600, 800].forEach(height => {
+    const canvas = makeCanvas(800, height);
+    const onOrbCollected = jest.fn();
+    const onSharedOrbCollected = jest.fn(() => Promise.resolve());
+    const engine = new GameEngine(canvas, { onOrbCollected, onSharedOrbCollected });
+    engine.scene = 'run';
+    engine.setSharedWorld(makeSharedWorld('lobby-1', [makeWorldChunk(0, [
+      { id: 'spike-1', type: 'spike', x: 250, height: 18, damage: 25 },
+      { id: 'orb-1', type: 'orb', x: 300, heightAboveGround: 100 }
+    ])]));
+    engine.player.x = 300;
+    engine.lastRunX = 300;
+    engine.runDistancePixels = 3000;
+    engine.player.y = engine.groundY() - 100;
+    engine.updateRun();
+
+    expect(engine.player.health).toBe(100);
+    expect(engine.orbs).toEqual([{ id: 'orb-1', x: 300, y: engine.groundY() - 100 }]);
+    expect(engine.coins).toBe(0);
+    expect(engine.lastMilestone).toBe(1);
+    expect(onOrbCollected).not.toHaveBeenCalled();
+    expect(onSharedOrbCollected).toHaveBeenCalledWith(expect.objectContaining({ worldId: 'world-1', pickupId: 'orb-1' }));
+    expect(canvas.ctx.arc).toHaveBeenCalledWith(300, engine.groundY() - 100, 8, 0, Math.PI * 2);
+    expect(engine.coins).toBe(0);
+    canvas.ctx.lineTo.mockClear();
+    engine.player.x = 250;
+    engine.updateRun();
+    engine.drawRunObjects(canvas.ctx, engine.groundY());
+    expect(canvas.ctx.lineTo).toHaveBeenCalledWith(250, engine.groundY() - 18);
+    engine.destroy();
+  });
+});
+
+test('halts multiplayer movement at missing chunks without generating local geometry', () => {
+  const onWorldChunksNeeded = jest.fn();
+  const engine = new GameEngine(makeCanvas(), { onWorldChunksNeeded });
+  engine.changeScene('run');
+  engine.setSharedWorld(makeSharedWorld('lobby-1', [makeWorldChunk(0)]));
+  engine.player.x = 1018;
+  engine.player.y = engine.groundY() - 10;
+  engine.player.vx = 8;
+  engine.update();
+
+  expect(engine.player.x).toBe(1018);
+  expect(engine.player.vx).toBe(0);
+  expect(engine.generationX).toBe(500);
+  expect(engine.obstacles).toEqual([]);
+  expect(onWorldChunksNeeded).toHaveBeenCalledWith(1018, 800);
+
+  engine.setSharedWorld(makeSharedWorld('lobby-1', [makeWorldChunk(0), makeWorldChunk(1)]));
+  engine.player.vx = 8;
+  engine.update();
+  expect(engine.player.x).toBeGreaterThan(1018);
+  expect(engine.generationX).toBe(500);
+  engine.destroy();
+});
+
+test('keeps multiplayer movement paused while disconnected and clears shared state on room leave', () => {
+  const engine = new GameEngine(makeCanvas());
+  engine.changeScene('run');
+  engine.setSharedWorld({ ...makeSharedWorld('lobby-1', [makeWorldChunk(0)]), connected: false });
+  engine.player.x = 100;
+  engine.player.vx = 8;
+  engine.update();
+  expect(engine.player.x).toBe(100);
+
+  engine.setSharedWorld(null);
+  expect(engine.sharedWorldActive).toBe(false);
+  engine.generationX = 500;
+  engine.updateRun();
+  expect(engine.generationX).toBeGreaterThan(500);
   engine.destroy();
 });
 

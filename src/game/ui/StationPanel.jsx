@@ -38,16 +38,51 @@ const missionPulse = keyframes`
 `;
 const MissionList = styled(ModalGrid)`
   grid-template-columns: 1fr;
-  max-height: 65vh;
-  overflow: auto;
+  max-height: min(58vh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 2px;
+`;
+const MissionCategoryNav = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+`;
+const MissionCategoryButton = styled.button`
+  flex: 1 1 145px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid ${({ $selected }) => ($selected ? '#00ffff' : '#0ff6')};
+  border-radius: 5px;
+  color: ${({ theme }) => theme.colors.white};
+  background: ${({ $selected }) => ($selected ? '#07323b' : '#101923')};
+  font: 11px ${({ theme }) => theme.font};
+  text-align: left;
+  cursor: pointer;
+  &:hover, &:focus-visible { border-color: #00ffff; outline: 1px solid #00ffff66; }
+`;
+const MissionViewHeading = styled.h3`
+  margin: 4px 0 8px;
+  color: #00ffff;
+  font: 12px monospace;
+  letter-spacing: .08em;
+`;
+const MissionBack = styled(GameButton)`
+  margin: 0 0 8px;
+  padding: 5px 8px;
+  font-size: 11px;
 `;
 const MissionCardFrame = styled(ModalCard)`
   display: grid;
+  position: relative;
+  overflow: hidden;
   gap: 7px;
   text-align: left;
-  border-color: ${({ $available }) => ($available ? '#0ff8' : '#687080')};
-  ${({ $completed }) => $completed && css`animation: ${missionPulse} 700ms ease-out;`}
+  border-color: ${({ $available, $completed, $locked }) => ($completed ? '#58a875' : $locked || !$available ? '#687080' : '#0ff8')};
+  background: ${({ $completed, theme }) => ($completed ? '#10241d' : theme.colors.card)};
+  opacity: ${({ $completed, $locked }) => ($completed || $locked ? .88 : 1)};
+  ${({ $pulse }) => $pulse && css`animation: ${missionPulse} 700ms ease-out;`}
   @media (prefers-reduced-motion: reduce) { animation: none; }
 `;
 const MissionHeading = styled.div`
@@ -74,7 +109,7 @@ const MissionTrack = styled.div`
 const MissionFill = styled.div`
   width: ${({ $percentage }) => `${$percentage}%`};
   height: 100%;
-  background: ${({ $available }) => ($available ? 'linear-gradient(90deg, #00aab6, #00ffff)' : '#687080')};
+  background: ${({ $available, $completed }) => ($completed || !$available ? '#687080' : 'linear-gradient(90deg, #00aab6, #00ffff)')};
   transition: width 180ms ease-out;
   @media (prefers-reduced-motion: reduce) { transition: none; }
 `;
@@ -84,6 +119,25 @@ const MissionFooter = styled.div`
   gap: 8px;
   color: #a9bac7;
   font-size: 11px;
+`;
+const CompleteStamp = styled.strong`
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(-18deg);
+  border: 2px solid #72df8a;
+  padding: 3px 12px;
+  color: #8be59d;
+  background: #10241dcc;
+  font-size: 19px;
+  letter-spacing: .12em;
+  opacity: .48;
+  pointer-events: none;
+`;
+const MissionCardContent = styled.div`
+  position: relative;
+  z-index: 1;
 `;
 
 function itemIsOwned(inventory, id, price) {
@@ -116,27 +170,49 @@ function ShopCard({ item, kind, icon, coins, inventory, equipped, onBuy, onEquip
   );
 }
 
-function MissionCard({ mission, completed }) {
+const ROMAN_TIERS = Object.freeze(['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X']);
+
+function romanTier(tier) {
+  return ROMAN_TIERS[Number(tier) - 1] || String(tier);
+}
+
+function MissionCard({ mission, category, recentlyCompleted = [] }) {
   const target = Math.max(1, Number(mission.targetValue) || 1);
-  const value = Math.max(0, Math.min(target, Number(mission.progressValue) || 0));
+  const completed = Boolean(mission.completed);
+  const locked = Boolean(mission.locked);
+  const value = completed ? target : locked ? 0 : Math.max(0, Math.min(target, Number(category.cumulativeProgress) || 0));
   const available = Boolean(mission.available);
   const distance = mission.eventType === 'run_distance_m';
   const progressText = `${value}/${target}${distance ? ' m' : ''}`;
   const percentage = Math.round((value / target) * 100);
+  const legacyRewardUnknown = completed && mission.provenance === 'legacy_progress';
+  const reward = completed && mission.awardedCoins !== null && mission.awardedCoins !== undefined
+    ? Number(mission.awardedCoins)
+    : Number(mission.rewardCoins) || 0;
+  const rewardLabel = legacyRewardUnknown ? 'Prior reward unknown' : `+${reward} duckcoins`;
+  const statusText = legacyRewardUnknown ? 'Completed from saved progress · prior award amount unknown'
+    : completed ? `Completed · +${reward} duckcoins`
+    : locked ? `Locked · complete tier ${romanTier(category.currentTier)} first`
+      : !available ? 'Unavailable · authoritative gameplay support is not implemented'
+        : mission.status === 'pending' ? 'Ready for next verified event'
+          : 'In progress';
   return (
-    <MissionCardFrame key={mission.missionKey} $available={available} $completed={completed}>
-      <MissionHeading>
-        <strong>{mission.title}</strong>
-        <MissionReward>+{mission.rewardCoins} duckcoins</MissionReward>
-      </MissionHeading>
-      <MissionDescription>{mission.description}</MissionDescription>
-      <MissionTrack role="progressbar" aria-label={`${mission.title} progress`} aria-valuemin="0" aria-valuemax={target} aria-valuenow={value}>
-        <MissionFill $available={available} $percentage={percentage} />
-      </MissionTrack>
-      <MissionFooter>
-        <span>{available ? progressText : 'Arena combat unavailable'}</span>
-        <span>{completed ? 'Completed' : available ? 'In progress' : 'Unavailable'}</span>
-      </MissionFooter>
+    <MissionCardFrame key={mission.missionKey} $available={available} $completed={completed} $locked={locked} $pulse={completed && recentlyCompleted.includes(mission.missionKey)}>
+      {completed && <CompleteStamp aria-hidden="true">COMPLETE</CompleteStamp>}
+      <MissionCardContent>
+        <MissionHeading>
+          <strong>Tier {romanTier(mission.tier)} · {mission.title}</strong>
+          <MissionReward>{rewardLabel}</MissionReward>
+        </MissionHeading>
+        <MissionDescription>{mission.description}</MissionDescription>
+        <MissionTrack role="progressbar" aria-label={`${mission.title} tier ${romanTier(mission.tier)} progress`} aria-valuemin="0" aria-valuemax={target} aria-valuenow={value} aria-valuetext={`${progressText}; ${statusText}`}>
+          <MissionFill $available={available && !locked} $completed={completed} $percentage={percentage} />
+        </MissionTrack>
+        <MissionFooter>
+          <span>{completed || available ? progressText : 'Arena combat unavailable'}</span>
+          <span>{statusText}</span>
+        </MissionFooter>
+      </MissionCardContent>
     </MissionCardFrame>
   );
 }
@@ -144,7 +220,12 @@ function MissionCard({ mission, completed }) {
 export default function StationPanel({ station, coins = 0, inventory = [], equipment = {}, missions = {}, onBuy, onEquip, onClose, onRetryMissions }) {
   const [catalog, setCatalog] = useState({ target: null, status: 'loading', items: [], error: '' });
   const [attempt, setAttempt] = useState(0);
+  const [selectedCategory, setSelectedCategory] = useState(null);
   const target = station && station.a && station.a.target;
+
+  useEffect(() => {
+    setSelectedCategory(null);
+  }, [target]);
 
   useEffect(() => {
     if (target !== 'hats' && target !== 'wps') return undefined;
@@ -193,7 +274,12 @@ export default function StationPanel({ station, coins = 0, inventory = [], equip
   const catalogMatches = catalog.target === target;
   const catalogStatus = catalogMatches ? catalog.status : 'loading';
   const items = catalogMatches ? catalog.items : [];
-  const missionItems = Array.isArray(missions.data) ? missions.data : [];
+  const missionCategories = Array.isArray(missions.categories) ? missions.categories : [];
+  const selected = missionCategories.find(category => category.categoryKey === selectedCategory);
+
+  function selectMissionCategory(categoryKey) {
+    setSelectedCategory(current => current === categoryKey ? null : categoryKey);
+  }
 
   return (
     <GameModal open title={TITLES[target]} onClose={onClose}>
@@ -206,10 +292,44 @@ export default function StationPanel({ station, coins = 0, inventory = [], equip
               <GameButton onClick={onRetryMissions}>Retry missions</GameButton>
             </>
           )}
-          {!missions.loading && !missions.error && missionItems.length === 0 && <p role="status">No missions are available.</p>}
-          {missionItems.length > 0 && <MissionList>{missionItems.map(mission => (
-            <MissionCard key={mission.missionKey} mission={mission} completed={missions.recentlyCompleted && missions.recentlyCompleted.includes(mission.missionKey)} />
-          ))}</MissionList>}
+          {!missions.loading && !missions.error && missionCategories.length === 0 && <p role="status">No missions are available.</p>}
+          {missionCategories.length > 0 && (
+            <>
+              <MissionCategoryNav aria-label="Mission categories">
+                {missionCategories.map(category => (
+                  <MissionCategoryButton
+                    key={category.categoryKey}
+                    type="button"
+                    $selected={selectedCategory === category.categoryKey}
+                    aria-pressed={selectedCategory === category.categoryKey}
+                    onClick={() => selectMissionCategory(category.categoryKey)}
+                  >
+                    <strong>{category.title}</strong><br />
+                    <span>{category.completedCount}/{category.totalCount} complete</span>
+                  </MissionCategoryButton>
+                ))}
+              </MissionCategoryNav>
+              {selected ? (
+                <>
+                  <MissionBack type="button" onClick={() => setSelectedCategory(null)}>Back to active missions</MissionBack>
+                  <MissionList role="region" aria-label={`${selected.title} mission tiers`}>
+                    {selected.tiers.map(mission => <MissionCard key={mission.missionKey} mission={mission} category={selected} recentlyCompleted={missions.recentlyCompleted || []} />)}
+                  </MissionList>
+                </>
+              ) : (
+                <>
+                  <MissionViewHeading>ACTIVE MISSIONS</MissionViewHeading>
+                  <MissionList role="region" aria-label="Active missions">
+                    {missionCategories.map(category => {
+                      const mission = category.tiers.find(tier => tier.isCurrent);
+                      if (!mission) return <p key={category.categoryKey} role="status">{category.title}: All missions complete</p>;
+                      return <MissionCard key={mission.missionKey} mission={mission} category={category} recentlyCompleted={missions.recentlyCompleted || []} />;
+                    })}
+                  </MissionList>
+                </>
+              )}
+            </>
+          )}
         </>
       ) : (
         <>

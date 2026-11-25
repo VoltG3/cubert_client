@@ -1,27 +1,78 @@
 import React from 'react';
 import styled from 'styled-components';
 import { GameButton } from '../styles';
+import MissionTracker from './MissionTracker';
+import { formatDistance } from './missionTracker';
 
 const HudArea = styled.section`
   position: absolute;
-  top: 12px;
-  left: 12px;
+  top: 10px;
+  left: 10px;
   z-index: ${({ theme }) => theme.layers.hud};
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: min(232px, calc(100vw - 20px));
+  max-height: calc(100% - 82px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   pointer-events: none;
-  text-shadow: 0 0 5px ${({ theme }) => theme.colors.cyan};
-  font-size: 14px;
+  color: ${({ theme }) => theme.colors.white};
+  font: 12px ${({ theme }) => theme.font};
+  text-shadow: 0 0 3px #00ffff55;
 `;
-const Coins = styled.div`font-size: 22px; color: #fd0; text-shadow: 0 0 8px #fa0;`;
-const Bar = styled.div`width: 210px; height: 14px; border: 1px solid #fff6; background: #fff1; margin: 4px 0;`;
+const WalletRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+`;
+const Coins = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: ${({ theme }) => theme.colors.gold};
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.15;
+  text-shadow: 0 0 5px #ffcf3866;
+`;
+const CoinIcon = styled.span`flex: 0 0 auto; font-size: 17px;`;
+const CoinBalance = styled.span`min-width: 0; overflow-wrap: anywhere;`;
+const Bar = styled.div`
+  box-sizing: border-box;
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .33);
+  background: #111827;
+`;
 const Health = styled.div`
   height: 100%;
   width: ${({ $percent }) => $percent}%;
-  background: linear-gradient(90deg, #f05, #0f8);
-  transition: width .15s;
+  background: linear-gradient(90deg, ${({ theme }) => theme.colors.pink}, #0f8);
+  transition: width 150ms ease-out;
+  @media (prefers-reduced-motion: reduce) { transition: none; }
 `;
-const Progress = styled.div`opacity: .8;`;
-const Room = styled.div`font-size: 11px;`;
-const SaveButton = styled(GameButton)`pointer-events: auto; margin: 6px 0 0; padding: 4px 12px; font-size: 12px;`;
+const HealthRow = styled.div`
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 15px;
+  white-space: nowrap;
+`;
+const Distance = styled.span`color: #b6faff;`;
+const SaveButton = styled(GameButton)`
+  flex: 0 0 auto;
+  pointer-events: auto;
+  margin: 0;
+  padding: 4px 9px;
+  font-size: 11px;
+  white-space: nowrap;
+`;
 const Hint = styled.div`
   position: absolute;
   top: 12px;
@@ -31,7 +82,7 @@ const Hint = styled.div`
   opacity: .55;
   text-align: right;
   pointer-events: none;
-  @media (max-width: 600px) { top: 105px; max-width: 45%; }
+  @media (max-width: 600px) { top: auto; right: 10px; bottom: 72px; max-width: 45%; }
 `;
 const Toast = styled.div`
   position: absolute;
@@ -46,25 +97,28 @@ const Toast = styled.div`
   text-align: center;
 `;
 
-export default function HUD({ coins = 0, health = 100, maxHealth = 100, progress, room, toast, onSave, saveStatus = '', showSave = true, showHints = true, controls = 'WASD/Arrows move · Space jump · E interact · Click/J attack · 1-9 weapon · T chat · Q lobby · M mute' }) {
+export default function HUD({ coins = 0, health = 100, maxHealth = 100, scene = 'lobby', distanceMeters = 0, missions, toast, onSave, saveStatus = '', showSave = true, showHints = true, controls = 'WASD/Arrows move · Space jump · E interact · Click/J attack · 1-9 weapon · T chat · Q lobby · M mute' }) {
   const maximum = Number.isFinite(maxHealth) && maxHealth > 0 ? maxHealth : 0;
   const current = Number.isFinite(health) ? Math.max(0, health) : 0;
   const percent = maximum ? Math.min(100, current / maximum * 100) : 0;
+  const balance = typeof coins === 'string' && /^\d+$/.test(coins.trim())
+    ? coins.trim()
+    : Number.isSafeInteger(Number(coins)) && Number(coins) >= 0 ? String(Number(coins)) : '0';
   return (
     <>
       <HudArea aria-label="Game HUD">
-        <Coins>🦆 {coins}</Coins>
+        <WalletRow>
+          <Coins aria-label={`${balance} duckcoins`}><CoinIcon aria-hidden="true">🦆</CoinIcon><CoinBalance>{balance}</CoinBalance></Coins>
+          {showSave && <SaveButton type="button" onClick={onSave}>{saveStatus || 'SAVE'}</SaveButton>}
+        </WalletRow>
         <Bar role="progressbar" aria-label="Health" aria-valuemin={0} aria-valuemax={maximum} aria-valuenow={Math.min(current, maximum)}>
           <Health $percent={percent} />
         </Bar>
-        <div>HP {Math.ceil(current)}/{maximum}</div>
-        {progress && <Progress>{progress}</Progress>}
-        {room && <Room>{room}</Room>}
-        {showSave && (
-          <div>
-            <SaveButton onClick={onSave}>{saveStatus || '💾 Save'}</SaveButton>
-          </div>
-        )}
+        <HealthRow>
+          <span>HP {Math.ceil(current)}/{maximum}</span>
+          {scene === 'run' && <Distance>{formatDistance(distanceMeters)}</Distance>}
+        </HealthRow>
+        <MissionTracker scene={scene} distanceMeters={distanceMeters} missionState={missions} />
       </HudArea>
       {showHints && <Hint>{controls}</Hint>}
       {toast && <Toast role="status">{toast}</Toast>}

@@ -58,7 +58,7 @@ star points are scattered across the scene and bubbles rise in background lanes.
 Distance and orb missions load from MySQL and update through authenticated,
 sequenced run-session events. The API checks monotonic distance against session
 time (50 m/s ceiling above the current fixed-step engine's 48 m/s maximum), records
-event/pickup receipts, and awards repeatable mission rewards and distance coins
+event/pickup receipts, and awards one-time cumulative mission tiers and recurring distance coins
 transactionally. Hit and player-defeat missions remain visible
 but unavailable because arena combat is not implemented; client requests
 cannot submit arena progress.
@@ -204,3 +204,25 @@ session starts, enforces event ordering and elapsed-distance bounds, and stores
 idempotency receipts; it cannot validate the client physics itself. PvP mission
 progress is only exposed through the internal server-confirmed service and is
 not reachable through the client event route.
+
+## Mission category progression
+
+Migrations `008` and `009` introduce four categories with ten cumulative,
+non-repeatable tiers apiece. The existing first-tier IDs, reward history, wallets,
+and legacy progress rows are retained. Historical cumulative totals use the
+larger of the old completion count and reward-history count, multiplied by the
+old first threshold, plus the old remainder; receipts are not counted again.
+First-tier completions backed by reward history preserve the actual historical
+award; a legacy completion without history is marked `legacy_progress` with an
+unknown past reward, without crediting the wallet. Higher reached tiers remain
+pending until the next verified event for that category. Each reward, completion,
+receipt and wallet credit is committed in one transaction.
+
+The authenticated missions response includes categories, tiers and cumulative
+progress; its retained flat `data` array now contains tier definitions, so
+clients assuming four repeatable missions need updating. Bubble Run's separate
+recurring 300 m/10 coin reward and orb coin remain unchanged. Combat categories
+remain unavailable until authoritative gameplay events exist. The pre-migration
+backup is `/tmp/junie-session-261123-194412-3ldi/cubert-before-mission-categories.sql`
+(SHA-256 `9bd7d3d435f4b73b5617c57a84fbf485699913e0351c4b641340f4e267687318`);
+the scratch directory is temporary and the backup should be retained separately.

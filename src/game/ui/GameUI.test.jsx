@@ -31,6 +31,121 @@ function renderGame(element) {
   return render(<GameScope>{element}</GameScope>);
 }
 
+const MISSION_CATEGORY_FIXTURES = {
+  distance: { title: 'Distance Runner', eventType: 'run_distance_m', missionKey: 'dist', targets: [300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000], rewards: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19], available: true },
+  orbs: { title: 'Orb Collector', eventType: 'orb_collected', missionKey: 'orbs', targets: [15, 30, 45, 60, 75, 90, 105, 120, 135, 150], rewards: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19], available: true },
+  hits: { title: 'Arena Fighter', eventType: 'arena_hit_confirmed', missionKey: 'hits', targets: [20, 40, 60, 80, 100, 120, 140, 160, 180, 200], rewards: [10, 12, 14, 16, 18, 20, 22, 24, 26, 28], available: false },
+  player_hunter: { title: 'Player Hunter', eventType: 'arena_player_defeated', missionKey: 'pk', targets: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], rewards: [10, 15, 20, 25, 30, 35, 40, 45, 50, 55], available: false }
+};
+
+function makeMissionCategory(categoryKey, { cumulativeProgress = 0, completedCount = 0, legacyProgressCompletion = false } = {}) {
+  const config = MISSION_CATEGORY_FIXTURES[categoryKey];
+  const tiers = config.targets.map((targetValue, index) => {
+    const tier = index + 1;
+    const completed = tier <= completedCount;
+    const isCurrent = !completedCount || completedCount < 10 ? tier === completedCount + 1 : false;
+    const missionKey = tier === 1 ? config.missionKey : `${config.missionKey}_${String(tier).padStart(2, '0')}`;
+    return {
+      missionKey,
+      title: config.title,
+      description: config.eventType === 'run_distance_m' ? `Travel ${targetValue} m total in Bubble Run` : `${config.title} target ${targetValue}`,
+      eventType: config.eventType,
+      targetValue,
+      rewardCoins: config.rewards[index],
+      awardedCoins: completed ? (legacyProgressCompletion && tier === 1 ? 0 : tier === 1 && categoryKey === 'distance' ? 100 : config.rewards[index]) : null,
+      provenance: completed ? (legacyProgressCompletion && tier === 1 ? 'legacy_progress' : 'legacy_history') : null,
+      tier,
+      available: config.available,
+      completed,
+      isCurrent,
+      locked: !completed && !isCurrent,
+      status: completed ? 'completed' : !isCurrent ? 'locked' : config.available ? 'current' : 'unavailable'
+    };
+  });
+  return {
+    categoryKey,
+    title: config.title,
+    eventType: config.eventType,
+    available: config.available,
+    sortOrder: Object.keys(MISSION_CATEGORY_FIXTURES).indexOf(categoryKey) + 1,
+    cumulativeProgress,
+    completedCount,
+    totalCount: 10,
+    currentTier: completedCount < 10 ? completedCount + 1 : null,
+    tiers
+  };
+}
+
+test('HUD keeps wallet and SAVE aligned, clamps health, and formats only Bubble Run distance', () => {
+  const onSave = jest.fn();
+  const { rerender } = renderGame(
+    <HUD coins={330} health={100} maxHealth={100} scene="run" distanceMeters={1201} onSave={onSave} missions={{ distanceReward: { intervalMeters: 300, rewardCoins: 10 }, data: [] }} />
+  );
+  const hud = screen.getByRole('region', { name: 'Game HUD' });
+  expect(hud).toHaveStyle({ top: '10px', left: '10px', width: 'min(232px, calc(100vw - 20px)' });
+  expect(hud).toHaveTextContent('330');
+  const saveButton = screen.getByRole('button', { name: 'SAVE' });
+  expect(saveButton).toBeInTheDocument();
+  expect(saveButton.parentElement).toBe(screen.getByLabelText('330 duckcoins').parentElement);
+  expect(screen.getByText('1,201km')).toBeInTheDocument();
+  expect(hud).not.toHaveTextContent('Duck Lobby');
+  expect(hud).not.toHaveTextContent('DISTANCE');
+  expect(screen.getByRole('progressbar', { name: 'Distance coin milestone' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'SAVE' }));
+  expect(onSave).toHaveBeenCalledTimes(1);
+
+  const health = screen.getByRole('progressbar', { name: 'Health' });
+  expect(health).toHaveStyle({ height: '8px', width: '100%' });
+  expect(health.nextElementSibling).toHaveStyle({ display: 'flex', justifyContent: 'space-between' });
+  expect(health).toHaveAttribute('aria-valuenow', '100');
+  expect(health.firstChild).toHaveStyle({ width: '100%' });
+  rerender(<GameScope><HUD health={50} maxHealth={100} scene="lobby" distanceMeters={201} /></GameScope>);
+  expect(screen.getByText('HP 50/100')).toBeInTheDocument();
+  expect(screen.getByRole('progressbar', { name: 'Health' }).firstChild).toHaveStyle({ width: '50%' });
+  expect(screen.queryByText('201m')).not.toBeInTheDocument();
+  rerender(<GameScope><HUD health={0} maxHealth={140} scene="arena" /></GameScope>);
+  expect(screen.getByText('HP 0/140')).toBeInTheDocument();
+  expect(screen.getByRole('progressbar', { name: 'Health' })).toHaveAttribute('aria-valuemax', '140');
+  expect(screen.getByRole('progressbar', { name: 'Health' }).firstChild).toHaveStyle({ width: '0%' });
+});
+
+test('HUD mission tracker shows concurrent confirmed missions and hides unavailable or untouched definitions', () => {
+  renderGame(
+    <HUD
+      scene="lobby"
+      missions={{ data: [
+        { missionKey: 'orbs', title: 'Orb Collector', eventType: 'orb_collected', targetValue: 15, rewardCoins: 80, progressValue: 1, available: true },
+        { missionKey: 'hits', title: 'Arena Fighter', eventType: 'arena_hit_confirmed', targetValue: 20, rewardCoins: 150, progressValue: 1, available: false },
+        { missionKey: 'pk', title: 'Player Hunter', eventType: 'arena_player_defeated', targetValue: 1, rewardCoins: 250, progressValue: 0, available: false },
+        { missionKey: 'dist', title: 'Distance Runner', eventType: 'run_distance_m', targetValue: 300, rewardCoins: 100, progressValue: 1, available: true }
+      ] }}
+    />
+  );
+  expect(screen.getByText('ORBS 1/15')).toBeInTheDocument();
+  expect(screen.getByText('+80', { exact: false })).toBeInTheDocument();
+  expect(screen.getByText('DISTANCE 1m/300m')).toBeInTheDocument();
+  expect(screen.getAllByRole('progressbar')).toHaveLength(3);
+  expect(screen.queryByText('HITS 1/20')).not.toBeInTheDocument();
+  expect(screen.queryByText('KILLS 0/1')).not.toBeInTheDocument();
+});
+
+test('HUD remains compact for large balances and long labels and carries reduced-motion styling', () => {
+  const balance = '12345678901234567890';
+  renderGame(
+    <HUD
+      coins={balance}
+      scene="run"
+      missions={{ distanceReward: { intervalMeters: 300, rewardCoins: 10 }, data: [
+        { missionKey: 'future_mission_with_a_long_readable_label', title: 'Future mission with a long readable label', eventType: 'future_event', targetValue: 100, rewardCoins: 5, progressValue: 42, available: true }
+      ] }}
+    />
+  );
+  expect(screen.getByLabelText(`${balance} duckcoins`)).toBeInTheDocument();
+  expect(screen.getByText('FUTURE_MISSION_WITH_A_LONG_READABLE_LABEL 42/100')).toBeInTheDocument();
+  expect(document.head.textContent).toMatch(/calc\(100vw - 20px\)/);
+  expect(document.head.textContent).toMatch(/prefers-reduced-motion/);
+});
+
 test('title controls expose values and room actions', () => {
   const onNameChange = jest.fn();
   const onRoomIdChange = jest.fn();
@@ -44,7 +159,7 @@ test('title controls expose values and room actions', () => {
   fireEvent.click(screen.getByText('Single Player'));
   fireEvent.click(screen.getByText('Create Room'));
   fireEvent.click(screen.getByText('Join'));
-  fireEvent.click(screen.getByText('Lobby 5'));
+  fireEvent.click(screen.getByRole('button', { name: 'Join Lobby 5, 0 of 8' }));
   expect(onNameChange).toHaveBeenCalledWith('New');
   expect(onRoomIdChange).toHaveBeenCalledWith('abc');
   expect(onSinglePlayer).toHaveBeenCalledWith('Duck');
@@ -62,7 +177,35 @@ test('title can explicitly disable multiplayer controls while keeping single-pla
   expect(screen.getByRole('button', { name: 'Single Player' })).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Create Room' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Join' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Lobby 5' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Join Lobby 5, 0 of 8' })).toBeDisabled();
+});
+
+test('public lobby cards show safe presence, prevent full-room joins, and use server reset time', () => {
+  const onJoinLobby = jest.fn();
+  const now = Date.now();
+  const publicRooms = [
+    {
+      id: 'lobby-1', visibility: 'public', playerCount: 1, maxPlayers: 8, isFull: false,
+      players: [{ id: 8, username: '<img src=x onerror=alert(1)>', playerColor: '#123ABC', scene: 'run' }],
+      sceneCounts: { lobby: 0, arena: 0, run: 1 }, worldStatus: 'active'
+    },
+    { id: 'lobby-2', visibility: 'public', playerCount: 8, maxPlayers: 8, isFull: true, players: [], sceneCounts: { lobby: 8, arena: 0, run: 0 } },
+    { id: 'lobby-3', visibility: 'public', playerCount: 0, maxPlayers: 8, isFull: false, players: [], sceneCounts: { lobby: 0, arena: 0, run: 0 }, resetAt: new Date(now + 60000).toISOString(), worldStatus: 'reset_pending' }
+  ];
+  renderGame(<TitleScreen publicRooms={publicRooms} serverTime={new Date(now).toISOString()} onJoinLobby={onJoinLobby} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Join Lobby 1, 1 of 8' }));
+  expect(onJoinLobby).toHaveBeenCalledWith(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Show Lobby 1 player details' }));
+  expect(screen.getByRole('group', { name: 'Lobby 1 presence' })).toBeInTheDocument();
+  expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
+  expect(screen.getByText('RUN', { selector: 'span' })).toBeInTheDocument();
+
+  const fullRoomButton = screen.getByRole('button', { name: 'Join Lobby 2, 8 of 8, full' });
+  expect(fullRoomButton).toBeDisabled();
+  fireEvent.click(fullRoomButton);
+  expect(onJoinLobby).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('⏳ World resets in 01:00')).toBeInTheDocument();
 });
 
 test('canvas sets dimensions, forwards its ref and removes its resize listener', () => {
@@ -86,19 +229,20 @@ test('canvas sets dimensions, forwards its ref and removes its resize listener',
 test('HUD clamps health and exposes save and hotbar selection', () => {
   const onSave = jest.fn();
   const onSelect = jest.fn();
-  const { rerender } = renderGame(<><HUD coins={12} health={150} maxHealth={100} progress="Distance 42" room="ROOM 1" toast="Saved" onSave={onSave} /><Hotbar items={[{ id: 'fist', name: 'Fists', icon: '👊' }, { id: 'sword', name: 'Sword', icon: '🗡️' }]} activeId="fist" onSelect={onSelect} /></>);
-  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
-  expect(screen.getByText('Distance 42')).toBeTruthy();
-  expect(screen.getByText('ROOM 1')).toBeTruthy();
+  const { rerender } = renderGame(<><HUD coins={12} health={150} maxHealth={100} scene="run" distanceMeters={42} toast="Saved" onSave={onSave} /><Hotbar items={[{ id: 'fist', name: 'Fists', icon: '👊' }, { id: 'sword', name: 'Sword', icon: '🗡️' }]} activeId="fist" onSelect={onSelect} /></>);
+  expect(screen.getByRole('progressbar', { name: 'Health' }).getAttribute('aria-valuenow')).toBe('100');
+  expect(screen.getByText('42m')).toBeInTheDocument();
+  expect(screen.queryByText('ROOM 1')).not.toBeInTheDocument();
+  expect(screen.queryByText('Duck Lobby')).not.toBeInTheDocument();
   expect(screen.getByRole('status').textContent).toBe('Saved');
   expect(screen.getByRole('button', { name: 'Fists' }).getAttribute('aria-pressed')).toBe('true');
-  fireEvent.click(screen.getByText('💾 Save'));
+  fireEvent.click(screen.getByRole('button', { name: 'SAVE' }));
   fireEvent.click(screen.getByRole('button', { name: 'Sword' }));
   expect(onSave).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('button', { name: 'Mute sound' })).toBeNull();
   expect(onSelect).toHaveBeenCalledWith('sword');
   rerender(<GameScope><HUD health={-5} maxHealth={0} showHints={false} /></GameScope>);
-  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0');
+  expect(screen.getByRole('progressbar', { name: 'Health' }).getAttribute('aria-valuenow')).toBe('0');
   expect(screen.getByText('HP 0/0')).toBeTruthy();
   expect(screen.queryByText(/WASD/)).toBeNull();
 });
@@ -258,11 +402,11 @@ test('station panels expose API-backed shop purchases, equipment selection, and 
         station={{ a: { target: 'ms' } }}
         missions={{
           loading: false,
-          data: [
-            { missionKey: 'dist', title: 'Distance Runner', description: 'Run 300 m in Bubble Run', eventType: 'run_distance_m', targetValue: 300, rewardCoins: 100, progressValue: 120, available: true },
-            { missionKey: 'orbs', title: 'Orb Collector', description: 'Collect 15 orbs', eventType: 'orb_collected', targetValue: 15, rewardCoins: 80, progressValue: 4, available: true },
-            { missionKey: 'hits', title: 'Arena Fighter', description: 'Land 20 hits', eventType: 'arena_hit_confirmed', targetValue: 20, rewardCoins: 150, progressValue: 0, available: false },
-            { missionKey: 'pk', title: 'Player Hunter', description: 'Defeat one player', eventType: 'arena_player_defeated', targetValue: 1, rewardCoins: 250, progressValue: 0, available: false }
+          categories: [
+            makeMissionCategory('distance', { cumulativeProgress: 120 }),
+            makeMissionCategory('orbs', { cumulativeProgress: 4 }),
+            makeMissionCategory('hits'),
+            makeMissionCategory('player_hunter')
           ]
         }}
       />
@@ -270,57 +414,78 @@ test('station panels expose API-backed shop purchases, equipment selection, and 
   );
   expect(screen.getByText('120/300 m')).toBeInTheDocument();
   expect(screen.getByText('4/15')).toBeInTheDocument();
-  expect(screen.getAllByText('Arena combat unavailable')).toHaveLength(2);
-  expect(screen.getByRole('progressbar', { name: 'Distance Runner progress' })).toHaveAttribute('aria-valuenow', '120');
-  expect(screen.getByText('Run 300 m in Bubble Run')).toBeInTheDocument();
+  expect(screen.getAllByText(/Unavailable · authoritative gameplay support is not implemented/)).toHaveLength(2);
+  expect(screen.getByRole('progressbar', { name: 'Distance Runner tier I progress' })).toHaveAttribute('aria-valuenow', '120');
+  expect(screen.getByText('Travel 300 m total in Bubble Run')).toBeInTheDocument();
 });
 
-test('mission completion pulse applies only while a mission is recently completed', () => {
-  const mission = {
-    missionKey: 'dist',
-    title: 'Distance Runner',
-    description: 'Run 300 m in Bubble Run',
-    eventType: 'run_distance_m',
-    targetValue: 300,
-    rewardCoins: 100,
-    progressValue: 300,
-    available: true
-  };
+test('mission categories navigate between active overview and ten milestone cards with real completion history', () => {
+  const categories = [
+    makeMissionCategory('distance', { cumulativeProgress: 300, completedCount: 1 }),
+    makeMissionCategory('orbs'),
+    makeMissionCategory('hits'),
+    makeMissionCategory('player_hunter')
+  ];
   const { rerender } = renderGame(
-    <StationPanel station={{ a: { target: 'ms' } }} missions={{ data: [mission], recentlyCompleted: [] }} />
+    <StationPanel station={{ a: { target: 'ms' } }} missions={{ categories, recentlyCompleted: [] }} />
   );
-  const progress = screen.getByRole('progressbar', { name: 'Distance Runner progress' });
-  const card = progress.parentElement;
-  const incompleteClassName = card.className;
+  expect(screen.getByText('ACTIVE MISSIONS')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Distance Runner 1\/10 complete/ })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByText('300/600 m')).toBeInTheDocument();
+  expect(screen.getAllByText(/Unavailable · authoritative gameplay support is not implemented/)).toHaveLength(2);
+
+  fireEvent.click(screen.getByRole('button', { name: /Distance Runner 1\/10 complete/ }));
+  expect(screen.getByRole('region', { name: 'Distance Runner mission tiers' })).toBeInTheDocument();
+  expect(screen.getAllByRole('progressbar')).toHaveLength(10);
+  expect(screen.getByText('COMPLETE')).toBeInTheDocument();
+  expect(screen.getByText('Completed · +100 duckcoins')).toBeInTheDocument();
+  expect(screen.getAllByText('Locked · complete tier II first')).toHaveLength(8);
+  expect(screen.getByRole('progressbar', { name: 'Distance Runner tier II progress' })).toHaveAttribute('aria-valuenow', '300');
+
+  const completedProgress = screen.getByRole('progressbar', { name: 'Distance Runner tier I progress' });
+  const completedCard = completedProgress.parentElement.parentElement;
+  const noPulseClassName = completedCard.className;
+  expect(completedCard).toHaveStyle({ opacity: '0.88' });
 
   rerender(
     <GameScope>
-      <StationPanel station={{ a: { target: 'ms' } }} missions={{ data: [mission], recentlyCompleted: ['dist'] }} />
+      <StationPanel station={{ a: { target: 'ms' } }} missions={{ categories, recentlyCompleted: ['dist'] }} />
     </GameScope>
   );
-  const completedCard = screen.getByRole('progressbar', { name: 'Distance Runner progress' }).parentElement;
+  const pulsingCard = screen.getByRole('progressbar', { name: 'Distance Runner tier I progress' }).parentElement.parentElement;
   const styles = Array.from(document.querySelectorAll('style[data-styled]')).map(style => style.textContent).join('\n');
-  expect(completedCard.className).not.toBe(incompleteClassName);
+  expect(pulsingCard.className).not.toBe(noPulseClassName);
   expect(styles).toMatch(/animation:[^;]*700ms ease-out/);
   expect(styles).toMatch(/prefers-reduced-motion:\s*reduce/);
 
-  rerender(
-    <GameScope>
-      <StationPanel station={{ a: { target: 'ms' } }} missions={{ data: [mission], recentlyCompleted: [] }} />
-    </GameScope>
-  );
-  expect(screen.getByRole('progressbar', { name: 'Distance Runner progress' }).parentElement.className).toBe(incompleteClassName);
+  fireEvent.click(screen.getByRole('button', { name: /Distance Runner 1\/10 complete/ }));
+  expect(screen.getByText('ACTIVE MISSIONS')).toBeInTheDocument();
+});
+
+test('legacy completion without reward history remains completed without inventing a coin award', () => {
+  const categories = [
+    makeMissionCategory('distance', { cumulativeProgress: 360, completedCount: 1, legacyProgressCompletion: true }),
+    makeMissionCategory('orbs'),
+    makeMissionCategory('hits'),
+    makeMissionCategory('player_hunter')
+  ];
+  renderGame(<StationPanel station={{ a: { target: 'ms' } }} missions={{ categories }} />);
+  fireEvent.click(screen.getByRole('button', { name: /Distance Runner 1\/10 complete/ }));
+  expect(screen.getByText('Prior reward unknown')).toBeInTheDocument();
+  expect(screen.getByText('Completed from saved progress · prior award amount unknown')).toBeInTheDocument();
+  expect(screen.queryByText('+0 duckcoins')).toBeNull();
+  expect(screen.getByRole('progressbar', { name: 'Distance Runner tier I progress' })).toHaveAttribute('aria-valuenow', '300');
 });
 
 test('mission station shows loading, retryable API errors, and empty states', () => {
   const onRetryMissions = jest.fn();
-  const { rerender } = renderGame(<StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: true, data: [] }} onRetryMissions={onRetryMissions} />);
+  const { rerender } = renderGame(<StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: true, categories: [] }} onRetryMissions={onRetryMissions} />);
   expect(screen.getByText('Loading missions…')).toBeInTheDocument();
-  rerender(<GameScope><StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: false, error: 'Offline', data: [] }} onRetryMissions={onRetryMissions} /></GameScope>);
+  rerender(<GameScope><StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: false, error: 'Offline', categories: [] }} onRetryMissions={onRetryMissions} /></GameScope>);
   expect(screen.getByRole('alert')).toHaveTextContent('Offline');
   fireEvent.click(screen.getByRole('button', { name: 'Retry missions' }));
   expect(onRetryMissions).toHaveBeenCalledTimes(1);
-  rerender(<GameScope><StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: false, data: [] }} /></GameScope>);
+  rerender(<GameScope><StationPanel station={{ a: { target: 'ms' } }} missions={{ loading: false, categories: [] }} /></GameScope>);
   expect(screen.getByText('No missions are available.')).toBeInTheDocument();
 });
 

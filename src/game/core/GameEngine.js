@@ -10,7 +10,7 @@ const TEXT_INPUTS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 const PLAYER_COLOR = /^#[0-9a-fA-F]{6}$/;
 
 export default class GameEngine {
-  constructor(canvas, { onChange = () => {}, onStationInteract = () => {}, onOrbCollected = () => {}, audio = new GameAudio() } = {}) {
+  constructor(canvas, { onChange = () => {}, onStationInteract = () => {}, onOrbCollected = () => {}, onSharedOrbCollected = () => Promise.reject(new Error('Shared orb collection is unavailable.')), onWorldChunksNeeded = () => {}, audio = new GameAudio() } = {}) {
     if (!canvas) throw new Error('GameEngine requires a canvas');
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -18,6 +18,8 @@ export default class GameEngine {
     this.onChange = onChange;
     this.onStationInteract = onStationInteract;
     this.onOrbCollected = onOrbCollected;
+    this.onSharedOrbCollected = onSharedOrbCollected;
+    this.onWorldChunksNeeded = onWorldChunksNeeded;
     this.audio = audio;
     this.muted = false;
     this.inputBlocked = false;
@@ -47,7 +49,14 @@ export default class GameEngine {
     this.nextOrbId = 1;
     this.generationX = 500;
     this.orbs = [];
+    this.pendingSharedOrbIds = new Set();
+    this.sharedOrbRetryAt = new Map();
     this.obstacles = [];
+    this.sharedRoomId = '';
+    this.sharedWorld = null;
+    this.sharedWorldActive = false;
+    this.sharedWorldConnected = false;
+    this.sharedWorldChunks = new Map();
     this.backgroundStars = Array.from({ length: 70 }, (_, index) => ({
       x: this.backgroundNoise(index * 3 + 1),
       y: this.backgroundNoise(index * 3 + 2),
@@ -115,6 +124,69 @@ export default class GameEngine {
 
   setCatalog(catalog) {
     this.catalog = catalog && typeof catalog === 'object' ? catalog : null;
+  }
+
+  setSharedWorld(snapshot) {
+    const roomId = snapshot && typeof snapshot.roomId === 'string' ? snapshot.roomId : '';
+    if (!roomId) {
+      this.sharedRoomId = '';
+      this.sharedWorld = null;
+      this.sharedWorldActive = false;
+      this.sharedWorldConnected = false;
+      this.sharedWorldChunks.clear();
+      this.pendingSharedOrbIds.clear();
+      this.sharedOrbRetryAt.clear();
+      this.obstacles = [];
+      this.orbs = [];
+      this.render();
+      return;
+    }
+    if (roomId !== this.sharedRoomId) {
+      this.sharedWorld = null;
+      this.sharedWorldChunks.clear();
+      this.pendingSharedOrbIds.clear();
+      this.sharedOrbRetryAt.clear();
+    }
+    this.sharedRoomId = roomId;
+    this.sharedWorldActive = true;
+    this.sharedWorldConnected = Boolean(snapshot.connected);
+    const world = snapshot.world;
+    if (world && typeof world.worldId === 'string' && world.config && Number.isInteger(world.config.chunkWidth)) {
+      this.sharedWorldChunks.clear();
+      this.sharedWorld = world;
+      (Array.isArray(snapshot.chunks) ? snapshot.chunks : []).forEach(chunk => {
+        if (chunk && chunk.worldId === world.worldId && chunk.generatorVersion === world.generatorVersion &&
+          Number.isInteger(chunk.chunkIndex) && chunk.width === world.config.chunkWidth &&
+          chunk.startX === chunk.chunkIndex * world.config.chunkWidth && Array.isArray(chunk.objects)) {
+          this.sharedWorldChunks.set(chunk.chunkIndex, chunk);
+        }
+      });
+    } else if (snapshot.world === null) {
+      this.sharedWorld = null;
+      this.sharedWorldChunks.clear();
+    }
+    this.refreshSharedRunObjects();
+    this.render();
+  }
+
+  refreshSharedRunObjects() {
+    if (!this.sharedWorldActive || !this.sharedWorld || !this.sharedWorldConnected) {
+      this.obstacles = [];
+      this.orbs = [];
+      return;
+    }
+    this.obstacles = Array.from(this.sharedWorldChunks.values()).flatMap(chunk => chunk.objects)
+      .filter(object => object.type === 'spike')
+      .map(object => ({
+        id: object.id,
+        x: object.x,
+        height: object.height,
+        damage: object.damage,
+        color: object.height > 40 ? '#f90' : '#f05'
+      }));
+    this.orbs = Array.from(this.sharedWorldChunks.values()).flatMap(chunk => chunk.objects)
+      .filter(object => object.type === 'orb' && Number.isFinite(object.x) && Number.isFinite(object.heightAboveGround))
+      .map(object => ({ id: object.id, x: object.x, y: this.groundY() - object.heightAboveGround }));
   }
 
   setOrbsCollected(count) {
@@ -309,7 +381,20 @@ export default class GameEngine {
     player.vx = Math.max(-8, Math.min(8, player.vx));
     player.vy += 0.6;
     const previousFeet = player.y + 10;
-    player.x += player.vx;
+    const nextX = player.x + player.vx;
+    if (this.scene === 'run' && this.sharedWorldActive) {
+      this.onWorldChunksNeeded(player.x, this.width);
+      const chunkWidth = this.sharedWorld && this.sharedWorld.config.chunkWidth;
+      const currentIndex = chunkWidth ? Math.floor(Math.max(0, player.x) / chunkWidth) : -1;
+      const nextIndex = chunkWidth ? Math.floor(Math.max(0, nextX) / chunkWidth) : -1;
+      if (!this.sharedWorldConnected || !this.sharedWorld || !this.sharedWorldChunks.has(currentIndex) || !this.sharedWorldChunks.has(nextIndex)) {
+        player.vx = 0;
+      } else {
+        player.x = nextX;
+      }
+    } else {
+      player.x = nextX;
+    }
     player.y += player.vy;
     this.collidePlatforms(previousFeet);
     const ground = this.groundY();
@@ -360,30 +445,55 @@ export default class GameEngine {
     this.runDistance = distance;
     const milestone = Math.floor(distance / 300);
     if (milestone > this.lastMilestone) {
-      this.coins += (milestone - this.lastMilestone) * 10;
       this.lastMilestone = milestone;
-      this.showToast(`🏃 ${milestone * 300} m · +10 duckcoins`);
     }
-    while (this.generationX < this.camera + this.width + 600) {
-      this.generationX += 180 + Math.random() * 240;
-      const height = Math.random() < 0.5 ? 18 : 44;
-      this.obstacles.push({
-        x: this.generationX + 60,
-        height,
-        color: height > 40 ? '#f90' : '#f05',
-        damage: height > 40 ? 30 : 25
-      });
-      if (Math.random() < 0.55) {
-        this.orbs.push({ id: `orb-${this.nextOrbId++}`, x: this.generationX + 120, y: ground - 60 - Math.random() * 110 });
+    if (this.sharedWorldActive) {
+      this.onWorldChunksNeeded(this.player.x, this.width);
+      this.refreshSharedRunObjects();
+    } else {
+      while (this.generationX < this.camera + this.width + 600) {
+        this.generationX += 180 + Math.random() * 240;
+        const height = Math.random() < 0.5 ? 18 : 44;
+        this.obstacles.push({
+          x: this.generationX + 60,
+          height,
+          color: height > 40 ? '#f90' : '#f05',
+          damage: height > 40 ? 30 : 25
+        });
+        if (Math.random() < 0.55) {
+          this.orbs.push({ id: `orb-${this.nextOrbId++}`, x: this.generationX + 120, y: ground - 60 - Math.random() * 110 });
+        }
       }
     }
     this.orbs = this.orbs.filter(orb => {
       if (Math.hypot(orb.x - this.player.x, orb.y - this.player.y) < 18) {
-        this.coins += 1;
+        if (this.sharedWorldActive) {
+          if (!this.pendingSharedOrbIds.has(orb.id)) {
+            if ((this.sharedOrbRetryAt.get(orb.id) || 0) <= Date.now()) {
+              this.pendingSharedOrbIds.add(orb.id);
+              try {
+                Promise.resolve(this.onSharedOrbCollected({
+                  worldId: this.sharedWorld && this.sharedWorld.worldId,
+                  pickupId: orb.id,
+                  distanceMeters: this.runDistance
+                })).then(() => {
+                  this.pendingSharedOrbIds.delete(orb.id);
+                  this.sharedOrbRetryAt.delete(orb.id);
+                }, () => {
+                  this.pendingSharedOrbIds.delete(orb.id);
+                  this.sharedOrbRetryAt.set(orb.id, Date.now() + 1000);
+                });
+              } catch (error) {
+                this.pendingSharedOrbIds.delete(orb.id);
+                this.sharedOrbRetryAt.set(orb.id, Date.now() + 1000);
+              }
+            }
+          }
+          return true;
+        }
         this.orbsCollected += 1;
-        this.playSound('coin');
-        this.showToast('🦆 +1 duckcoin');
         this.onOrbCollected({ pickupId: orb.id || `orb-${this.nextOrbId++}`, distanceMeters: this.runDistance });
+        this.publish(true);
         return false;
       }
       return orb.x > this.camera - 100;
