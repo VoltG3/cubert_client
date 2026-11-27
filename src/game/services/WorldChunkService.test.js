@@ -1,13 +1,19 @@
 import WorldChunkService from './WorldChunkService';
 
 function makeWorld(worldId = 'world-1') {
-  return { worldId, generatorVersion: 'cubert-chunks-v1', config: { chunkWidth: 1024 } };
+  return {
+    worldId,
+    generatorVersion: 'cubert-patterns-v2',
+    snapshotId: 'snapshot-1',
+    config: { chunkWidth: 1024, snapshotId: 'snapshot-1', levels: [], patterns: [], definitions: [] }
+  };
 }
 
 function makeChunk(world, chunkIndex) {
   return {
     worldId: world.worldId,
     generatorVersion: world.generatorVersion,
+    snapshotId: world.snapshotId,
     chunkIndex,
     startX: chunkIndex * world.config.chunkWidth,
     width: world.config.chunkWidth,
@@ -55,7 +61,7 @@ test('bootstraps a room, batches bounded chunk requests, and keeps a bounded cac
 test('collects a world orb through the server and keeps it removed after bootstrap', async () => {
   const world = { ...makeWorld(), collectedOrbIds: [] };
   const chunk = makeChunk(world, 0);
-  chunk.objects = [{ id: 'orb-1', type: 'orb', x: 300, heightAboveGround: 60 }];
+  chunk.objects = [{ id: 'orb-1', type: 'orb', x: 292, centerX: 300, y: 52, width: 16, height: 16, heightAboveGround: 60 }];
   const handlers = new Map();
   const onOrbCollected = jest.fn();
   const socket = {
@@ -75,10 +81,12 @@ test('collects a world orb through the server and keeps it removed after bootstr
   const service = new WorldChunkService({ socket, onOrbCollected });
   await service.setRoom('lobby-1');
 
-  const result = await service.collectOrb('orb-1');
+  const result = await service.collectOrb('orb-1', { x: 300, y: 60 });
   expect(result.balance).toBe(1);
   expect(onOrbCollected).toHaveBeenCalledWith({ worldId: 'world-1', orbId: 'orb-1', collectorId: 7 });
-  expect(socket.emit).toHaveBeenLastCalledWith('world:orb:collect', { worldId: 'world-1', orbId: 'orb-1' }, expect.any(Function));
+  expect(socket.emit).toHaveBeenLastCalledWith('world:orb:collect', {
+    worldId: 'world-1', orbId: 'orb-1', position: { x: 300, y: 60 }
+  }, expect.any(Function));
   expect(service.snapshot().chunks[0].objects).toEqual([]);
   await expect(service.collectOrb('orb-1')).rejects.toThrow('Orb is no longer available.');
 
@@ -87,6 +95,41 @@ test('collects a world orb through the server and keeps it removed after bootstr
   expect(service.snapshot().chunks[0].objects).toEqual([]);
   service.dispose();
   expect(handlers.has('world:orb:collected')).toBe(false);
+});
+
+test('removes an orb already collected by another player without returning a reward', async () => {
+  const world = { ...makeWorld(), collectedOrbIds: [] };
+  const chunk = makeChunk(world, 0);
+  chunk.objects = [{ id: 'orb-1', type: 'orb', x: 292, centerX: 300, y: 52, width: 16, height: 16, heightAboveGround: 60 }];
+  const onOrbCollected = jest.fn();
+  const socket = {
+    connected: true,
+    on: jest.fn(),
+    off: jest.fn(),
+    emit: jest.fn((event, _payload, callback) => {
+      if (event === 'world:bootstrap') callback({ world, chunks: [chunk] });
+      if (event === 'world:orb:collect') callback({
+        worldId: world.worldId, orbId: 'orb-1', alreadyCollected: true, collectorId: 9
+      });
+    })
+  };
+  const service = new WorldChunkService({ socket, onOrbCollected });
+  await service.setRoom('lobby-1');
+
+  await expect(service.collectOrb('orb-1', { x: 300, y: 60 })).resolves.toBeNull();
+  expect(service.snapshot().chunks[0].objects).toEqual([]);
+  expect(onOrbCollected).toHaveBeenCalledWith({ worldId: 'world-1', orbId: 'orb-1', collectorId: 9 });
+  service.dispose();
+});
+
+test('rejects invalid current positions before sending an orb collection request', async () => {
+  const socket = makeSocket();
+  const service = new WorldChunkService({ socket });
+  await service.setRoom('lobby-1');
+
+  await expect(service.collectOrb('orb-1', { x: -1, y: 60 })).rejects.toThrow('Orb collection position is invalid.');
+  expect(socket.requests.some(request => request.event === 'world:orb:collect')).toBe(false);
+  service.dispose();
 });
 
 test('ignores a late bootstrap response after changing rooms', async () => {

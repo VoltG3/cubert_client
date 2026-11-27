@@ -7,11 +7,14 @@ import { loadAudioCatalog } from './game/services/AudioCatalogService';
 import WorldChunkService from './game/services/WorldChunkService';
 import GameScope from './game/ui/GameScope';
 import GameCanvas from './game/ui/GameCanvas';
+import ArenaRespawnOverlay from './game/ui/ArenaRespawnOverlay';
 import HUD from './game/ui/HUD';
 import TitleScreen from './game/ui/TitleScreen';
 import GameHeader from './game/ui/GameHeader';
 import StationPanel from './game/ui/StationPanel';
 import Hotbar from './game/ui/Hotbar';
+import { mergeRewardNotifications } from './game/ui/rewardQueue';
+import { categoryKeyForEvent } from './game/ui/missionTracker';
 
 const DEFAULT_PLAYER_DATA = {
   inventory: [],
@@ -81,6 +84,8 @@ const GameStage = styled.main`
 `;
 
 export default function BubbleRunner({ user, onExpired, onLogout }) {
+  const currentUserIdRef = useRef(user.id);
+  currentUserIdRef.current = user.id;
   const [name, setName] = useState(user.username.slice(0, 12));
   const [roomId, setRoomId] = useState('');
   const [started, setStarted] = useState(false);
@@ -94,8 +99,10 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
   const [progressError, setProgressError] = useState('');
   const [playerData, setPlayerData] = useState(DEFAULT_PLAYER_DATA);
   const [missionState, setMissionState] = useState(DEFAULT_MISSION_STATE);
+  const [rewardNotifications, setRewardNotifications] = useState([]);
   const [missionError, setMissionError] = useState('');
   const [weaponCatalog, setWeaponCatalog] = useState([]);
+  const [weaponEnergy, setWeaponEnergy] = useState(null);
   const [catalogStatus, setCatalogStatus] = useState({ loading: false, error: '' });
   const [activeStation, setActiveStation] = useState(null);
   const [saveStatus, setSaveStatus] = useState('');
@@ -103,7 +110,9 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
   const engineRef = useRef(null);
   const socketRef = useRef(null);
   const worldChunkServiceRef = useRef(null);
+  const orbSyncErrorRef = useRef(null);
   const roomRef = useRef('');
+  const serverTimeOffsetRef = useRef(0);
   const playerDataRef = useRef(DEFAULT_PLAYER_DATA);
   const latestGameRef = useRef(null);
   const progressQueueRef = useRef(Promise.resolve());
@@ -118,12 +127,43 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
   const missionMutationVersionRef = useRef(0);
   const missionRevisionRef = useRef(-1);
   const rewardEffectTokensRef = useRef(new Set());
+  const rewardNotificationSequenceRef = useRef(0);
+  const playedRewardIdsRef = useRef(new Set());
   const runSessionRef = useRef(null);
   const gameSceneRef = useRef('lobby');
   const latestRunDistanceRef = useRef(0);
   const onExpiredRef = useRef(onExpired);
   onExpiredRef.current = onExpired;
   const missionQueueStorageKey = `cubert-mission-events-${user.id}`;
+
+  function enqueueRewardNotifications(notifications) {
+    if (!notifications.length) return;
+    const queuedNotifications = notifications.map(item => ({
+      ...item,
+      queueOrder: rewardNotificationSequenceRef.current++
+    }));
+    setRewardNotifications(current => mergeRewardNotifications(current, queuedNotifications));
+  }
+
+  const dismissRewardNotification = useCallback(id => {
+    setRewardNotifications(current => current.filter(item => item.id !== id));
+  }, []);
+
+  const playRewardNotificationSound = useCallback(notification => {
+    if (!notification || playedRewardIdsRef.current.has(notification.id)) return;
+    playedRewardIdsRef.current.add(notification.id);
+    if (playedRewardIdsRef.current.size > 512) {
+      playedRewardIdsRef.current = new Set(Array.from(playedRewardIdsRef.current).slice(-256));
+    }
+    if (engineRef.current && notification.kind !== 'pickup') engineRef.current.playSound('win');
+  }, []);
+
+  useEffect(() => {
+    setRewardNotifications([]);
+    rewardEffectTokensRef.current = new Set();
+    playedRewardIdsRef.current = new Set();
+    rewardNotificationSequenceRef.current = 0;
+  }, [user.id]);
 
   function persistMissionQueue() {
     try {
@@ -194,6 +234,11 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
   }, [started]);
 
   useEffect(() => {
+    if (!engineRef.current) return;
+    engineRef.current.setAvailableWeapons(weaponCatalog.filter(item => item.weaponKey === 'fist' || inventoryHas(playerData.inventory, item.weaponKey)).map(item => item.weaponKey));
+  }, [weaponCatalog, playerData.inventory]);
+
+  useEffect(() => {
     if (!started) return undefined;
     let active = true;
     setCatalogStatus({ loading: true, error: '' });
@@ -209,7 +254,7 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       if (!active) return;
       if (engineRef.current) {
         engineRef.current.setCatalog(catalog);
-        engineRef.current.audio.setCatalog(audioCatalog);
+        engineRef.current.setAudioCatalog(audioCatalog);
         if (profile.playerColor) engineRef.current.setPlayerColor(profile.playerColor);
       }
       const errors = [catalog.error, audioCatalog.error, profile.error].filter(Boolean);
@@ -288,6 +333,8 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
   }, [refreshMissions]);
 
   missionResultRef.current = (result, event = {}) => {
+    const resultOwnerId = event.resultOwnerId === undefined ? currentUserIdRef.current : event.resultOwnerId;
+    if (resultOwnerId !== currentUserIdRef.current) return false;
     if (!result || !Array.isArray(result.data)) return false;
     if (result.duplicate) {
       refreshMissions();
@@ -302,7 +349,9 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
     if (!result.duplicate && Array.isArray(result.rewards)) {
       result.rewards.forEach(reward => {
         if (!reward || !reward.missionKey) return;
-        const token = `${reward.missionKey}:${reward.completionSequence || stateRevision || 'completion'}`;
+        const token = reward.completionId !== undefined && reward.completionId !== null
+          ? `completion:${reward.completionId}`
+          : `${reward.missionKey}:${reward.completionSequence || stateRevision || 'completion'}`;
         if (rewardEffectTokensRef.current.has(token)) return;
         rewardEffectTokensRef.current.add(token);
         confirmedRewards.push(reward);
@@ -313,6 +362,29 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
     }
     const completionKeys = Array.from(new Set(confirmedRewards.map(reward => reward.missionKey)));
     const missionRewardCoins = confirmedRewards.reduce((sum, reward) => sum + (Number(reward.rewardCoins) || 0), 0);
+    const missionNotifications = confirmedRewards.map(reward => {
+      const mission = result.data.find(item => item && item.missionKey === reward.missionKey) || {};
+      const completionId = reward.completionId !== undefined && reward.completionId !== null
+        ? String(reward.completionId)
+        : `${reward.missionKey}:${reward.completionSequence || stateRevision || 'completion'}`;
+      return {
+        id: `mission:${completionId}`,
+        kind: 'mission',
+        completionId,
+        missionKey: reward.missionKey,
+        categoryKey: reward.categoryKey || mission.categoryKey || categoryKeyForEvent(reward.eventType || mission.eventType || event.type),
+        title: reward.title || mission.title,
+        eventType: reward.eventType || mission.eventType,
+        tier: Number(reward.tier || mission.tier) || 0,
+        targetValue: Number(reward.targetValue || mission.targetValue) || 0,
+        rewardCoins: Number(reward.rewardCoins) || 0
+      };
+    });
+    missionNotifications.sort((left, right) => {
+      const categoryOrder = { distance: 0, orbs: 1, hits: 2, player_hunter: 3 };
+      return (categoryOrder[left.categoryKey] ?? 4) - (categoryOrder[right.categoryKey] ?? 4)
+        || String(left.completionId).localeCompare(String(right.completionId));
+    });
     const distanceMilestones = (event.type === 'run_distance_m' || event.type === 'orb_collected')
       ? Math.max(0, Math.floor(Number(result.distanceMilestones) || 0))
       : 0;
@@ -344,16 +416,21 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       }, 1200);
     }
     if (!stale && engineRef.current && Number.isSafeInteger(Number(result.balance)) && Number(result.balance) >= 0) engineRef.current.setCoins(Number(result.balance));
-    const confirmedOrbCoins = event.type === 'orb_collected' ? 1 : 0;
-    const confirmedRewardCoins = missionRewardCoins + distanceRewardCoins + confirmedOrbCoins;
-    if (confirmedRewardCoins > 0 && engineRef.current) {
-      engineRef.current.playSound(missionRewardCoins || distanceRewardCoins ? 'win' : 'coin');
-      const feedback = [];
-      if (confirmedOrbCoins) feedback.push('🦆 +1 duckcoin');
-      if (distanceRewardCoins) feedback.push(`Run milestone +${distanceRewardCoins} duckcoins`);
-      if (missionRewardCoins) feedback.push(`Mission complete! +${missionRewardCoins} duckcoins`);
-      engineRef.current.showToast(feedback.join(' · '));
+    const notifications = missionNotifications;
+    if (distanceRewardCoins > 0) {
+      const milestoneToken = `distance:${stateRevision || event.eventId || event.distanceMeters}:${result.distanceRewardTargetMeters}:${distanceMilestones}`;
+      notifications.push({
+        id: `milestone:${milestoneToken}`,
+        kind: 'milestone',
+        targetMeters: Number(result.distanceRewardTargetMeters) || 0,
+        rewardCoins: distanceRewardCoins
+      });
     }
+    if (event.type === 'orb_collected') {
+      const pickupToken = event.pickupId || event.eventId || stateRevision;
+      if (pickupToken) notifications.push({ id: `pickup:${pickupToken}`, kind: 'pickup', rewardCoins: 1 });
+    }
+    enqueueRewardNotifications(notifications);
     return true;
   };
 
@@ -417,6 +494,7 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
           persistMissionQueue();
           continue;
         }
+        const requestOwnerId = currentUserIdRef.current;
         const response = await fetch('/api/missions/events', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -441,7 +519,7 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
           : item.session.nextSequence + 1;
         missionQueueRef.current.shift();
         persistMissionQueue();
-        missionResultRef.current(result, item);
+        missionResultRef.current(result, { ...item, resultOwnerId: requestOwnerId });
         setMissionError('');
       }
     } catch (error) {
@@ -509,14 +587,28 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
     playerDataRef.current = nextData;
     setPlayerData(nextData);
     if (engineRef.current) engineRef.current.setEquipment(nextData.equipment);
-    return saveProgress({ player_equpement: nextData.equipment });
+    const saved = saveProgress({ player_equpement: nextData.equipment });
+    if (roomRef.current) {
+      saved.then(success => {
+        if (success && socketRef.current && socketRef.current.connected) socketRef.current.emit('player:appearance:refresh');
+      });
+    }
+    return saved;
   }
 
-  const applyPlayers = useCallback((room, nextPlayers) => {
+  const applyPlayers = useCallback((room, nextPlayers, serverTime) => {
     roomRef.current = room;
     setRoomId(room);
     setPlayers(nextPlayers);
+    if (Number.isFinite(serverTime)) serverTimeOffsetRef.current = serverTime - Date.now();
+    const localPlayer = nextPlayers.find(player => String(player.id) === String(user.id));
+    setWeaponEnergy(localPlayer && localPlayer.weaponEnergy ? localPlayer.weaponEnergy : null);
     if (engineRef.current) {
+      if (localPlayer) {
+        engineRef.current.setPlayerColor(localPlayer.playerColor);
+        engineRef.current.setEquipment({ weapon: localPlayer.equippedWeaponId, hat: localPlayer.equippedHatId });
+      }
+      engineRef.current.setArenaPlayerState(localPlayer || null);
       engineRef.current.setRemotePlayers(nextPlayers.filter(player => String(player.id) !== String(user.id)));
     }
   }, [user.id]);
@@ -528,11 +620,16 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       onSharedOrbCollected: event => {
         const service = worldChunkServiceRef.current;
         if (!service) return Promise.reject(new Error('Shared world is not ready to collect orbs.'));
-        return service.collectOrb(event.pickupId).then(result => {
+        return service.collectOrb(event.pickupId, event.position).then(result => {
+          if (orbSyncErrorRef.current === event.pickupId) {
+            orbSyncErrorRef.current = null;
+            setMissionError(current => current.startsWith('Orb sync pending:') ? '' : current);
+          }
           if (!result) return null;
           missionResultRef.current(result, { type: 'orb_collected', source: 'shared-world' });
           return result;
         }).catch(error => {
+          orbSyncErrorRef.current = event.pickupId;
           setMissionError(`Orb sync pending: ${error.message || 'collection will retry.'}`);
           throw error;
         });
@@ -540,6 +637,22 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       onWorldChunksNeeded: (worldX, viewportWidth) => {
         if (worldChunkServiceRef.current) worldChunkServiceRef.current.ensureAround(worldX, viewportWidth);
       },
+      onArenaAttack: () => {
+        const socket = socketRef.current;
+        if (!socket || !socket.connected) {
+          engineRef.current.showToast('Multiplayer connection is unavailable');
+          return;
+        }
+        socket.timeout(4000).emit('arena:attack', { actionId: createEventId() }, (error, response) => {
+          if (error || !response) {
+            if (engineRef.current) engineRef.current.showToast('Arena attack could not be confirmed');
+            return;
+          }
+          if (response.weaponEnergy) setWeaponEnergy(response.weaponEnergy);
+          if (response.error && engineRef.current) engineRef.current.showToast(response.error);
+        });
+      },
+      onWeaponSelect: weaponId => equipItem('weapon', weaponId),
       onStationInteract: station => {
         engineRef.current.setInputBlocked(true);
         setActiveStation(station);
@@ -588,6 +701,10 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       },
       onOrbCollected: event => {
         if (String(event.collectorId) === String(user.id)) refreshMissions();
+        if (orbSyncErrorRef.current === event.orbId) {
+          orbSyncErrorRef.current = null;
+          setMissionError(current => current.startsWith('Orb sync pending:') ? '' : current);
+        }
       }
     });
     worldChunkServiceRef.current = worldChunkService;
@@ -604,7 +721,7 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       if (roomRef.current) {
         socket.emit('room:join', { roomId: roomRef.current }, response => {
           if (response && !response.error) {
-            applyPlayers(response.roomId, response.players || []);
+            applyPlayers(response.roomId, response.players || [], response.serverTime);
             worldChunkService.setRoom(response.roomId);
           }
         });
@@ -614,10 +731,15 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       setSocketConnected(false);
       setNetworkStatus('Multiplayer connection lost');
       setPlayers([]);
+      setWeaponEnergy(null);
       setPublicRooms([]);
       setDirectoryServerTime('');
       worldChunkService.setConnected(false);
-      if (engineRef.current) engineRef.current.setRemotePlayers([]);
+      if (engineRef.current) {
+        engineRef.current.clearArenaEffects();
+        engineRef.current.setArenaPlayerState(null);
+        engineRef.current.setRemotePlayers([]);
+      }
     }
     function onConnectError() {
       setSocketConnected(false);
@@ -625,7 +747,29 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
     }
     function onRoomPlayers(snapshot) {
       if (!snapshot || typeof snapshot.roomId !== 'string' || !Array.isArray(snapshot.players)) return;
-      applyPlayers(snapshot.roomId, snapshot.players);
+      applyPlayers(snapshot.roomId, snapshot.players, snapshot.serverTime);
+    }
+    function onArenaEntryRejected(payload) {
+      const message = payload && typeof payload.reason === 'string' ? payload.reason : 'Arena entry was rejected.';
+      setNetworkStatus(message);
+      if (engineRef.current) engineRef.current.showToast(message);
+    }
+    function onArenaSnapshot(snapshot) {
+      if (!snapshot || snapshot.roomId !== roomRef.current || !engineRef.current) return;
+      engineRef.current.setArenaSnapshot(snapshot);
+    }
+    function onArenaEffect(effect) {
+      if (!effect || effect.roomId !== roomRef.current || !engineRef.current) return;
+      if (engineRef.current.setArenaEffect(effect) && typeof effect.soundKey === 'string') engineRef.current.playWeaponSound(effect.soundKey);
+    }
+    function onArenaMission(payload) {
+      if (!payload || !payload.result || typeof payload.eventType !== 'string') return;
+      missionResultRef.current(payload.result, {
+        type: payload.eventType,
+        eventId: payload.eventId,
+        source: 'arena',
+        resultOwnerId: user.id
+      });
     }
     function onRoomDirectory(snapshot) {
       if (!snapshot || !Array.isArray(snapshot.rooms)) return;
@@ -636,6 +780,10 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
     socket.on('disconnect', onDisconnect);
     socket.on('connect_error', onConnectError);
     socket.on('room:players', onRoomPlayers);
+    socket.on('arena:entry:rejected', onArenaEntryRejected);
+    socket.on('arena:snapshot', onArenaSnapshot);
+    socket.on('arena:effect', onArenaEffect);
+    socket.on('arena:mission', onArenaMission);
     socket.on('rooms:snapshot', onRoomDirectory);
     socket.on('rooms:update', onRoomDirectory);
     return () => {
@@ -645,6 +793,10 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       socket.off('disconnect', onDisconnect);
       socket.off('connect_error', onConnectError);
       socket.off('room:players', onRoomPlayers);
+      socket.off('arena:entry:rejected', onArenaEntryRejected);
+      socket.off('arena:snapshot', onArenaSnapshot);
+      socket.off('arena:effect', onArenaEffect);
+      socket.off('arena:mission', onArenaMission);
       socket.off('rooms:snapshot', onRoomDirectory);
       socket.off('rooms:update', onRoomDirectory);
       socket.disconnect();
@@ -672,9 +824,21 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
   }, [progressLoaded, saveProgress, started]);
 
   function startSinglePlayer(playerName) {
-    if (worldChunkServiceRef.current) worldChunkServiceRef.current.leaveRoom();
-    engineRef.current.start('lobby', playerName);
-    setStarted(true);
+    setCatalogStatus({ loading: true, error: '' });
+    Promise.all([loadGameCatalog(), loadAudioCatalog()]).then(([catalog, audioCatalog]) => {
+      if (catalog.source !== 'api' || audioCatalog.source !== 'api') {
+        throw new Error(catalog.error || audioCatalog.error || 'Game configuration is unavailable.');
+      }
+      const engine = engineRef.current;
+      if (!engine) throw new Error('Game engine is unavailable.');
+      if (worldChunkServiceRef.current) worldChunkServiceRef.current.leaveRoom();
+      engine.setSharedWorld(null);
+      engine.setCatalog(catalog);
+      engine.setAudioCatalog(audioCatalog);
+      if (!engine.start('lobby', playerName)) throw new Error(engine.catalogError || 'Game configuration is invalid.');
+      setCatalogStatus({ loading: false, error: '' });
+      setStarted(true);
+    }).catch(error => setCatalogStatus({ loading: false, error: error.message || 'Game configuration is unavailable.' }));
   }
 
   function enterRoom(event, payload) {
@@ -689,9 +853,14 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
         setNetworkStatus(response && response.error ? response.error : 'Failed to join room.');
         return;
       }
-      applyPlayers(response.roomId, response.players || []);
+      applyPlayers(response.roomId, response.players || [], response.serverTime);
       if (worldChunkServiceRef.current) worldChunkServiceRef.current.setRoom(response.roomId);
-      engineRef.current.start('lobby', user.username);
+      engineRef.current.setSharedWorld({ roomId: response.roomId, connected: true, world: response.world, chunks: [] });
+      if (!engineRef.current.start('lobby', user.username)) {
+        if (socket.connected) socket.emit('room:leave');
+        setNetworkStatus(engineRef.current.catalogError || 'Game world configuration is invalid.');
+        return;
+      }
       setStarted(true);
       setNetworkStatus('Room connected');
     });
@@ -823,7 +992,7 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       />
       <GameStage>
         <GameCanvas ref={canvasRef} onResize={resizeCanvas} />
-        {(progressError || missionError || catalogStatus.loading || catalogStatus.error) && <ProgressNotice role={progressError || missionError || catalogStatus.error ? 'alert' : 'status'}>{progressError || missionError || (catalogStatus.loading ? 'Loading game catalogs…' : `Catalog fallback: ${catalogStatus.error}`)}</ProgressNotice>}
+        {(progressError || missionError || catalogStatus.loading || catalogStatus.error || (game && game.configurationError)) && <ProgressNotice role={progressError || missionError || catalogStatus.error || (game && game.configurationError) ? 'alert' : 'status'}>{progressError || missionError || (game && game.configurationError) || (catalogStatus.loading ? 'Loading game catalogs…' : catalogStatus.error ? `Game catalog unavailable: ${catalogStatus.error}` : '')}</ProgressNotice>}
         {started ? (
           <>
             <HUD
@@ -833,15 +1002,23 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
               scene={game ? game.scene : 'lobby'}
               distanceMeters={game ? game.distance : 0}
               missions={missionState}
+              weapon={weaponCatalog.find(item => item.weaponKey === playerData.equipment.weapon)}
+              weaponEnergy={weaponEnergy}
+              serverTimeOffsetMs={serverTimeOffsetRef.current}
               saveStatus={saveStatus}
               onSave={saveNow}
               toast={game ? game.toast : ''}
+              rewardNotification={rewardNotifications[0]}
+              onRewardNotificationDismiss={dismissRewardNotification}
+              onRewardNotificationDisplayed={playRewardNotificationSound}
               controls="A/D or ←/→ move · Space jump · E interact · Q lobby · M sound"
             />
+            <ArenaRespawnOverlay arenaState={game && game.scene === 'arena' ? game.arenaState : null} serverTimeOffsetMs={serverTimeOffsetRef.current} />
             <Hotbar
               items={weaponCatalog.filter(item => item.weaponKey === 'fist' || inventoryHas(playerData.inventory, item.weaponKey)).map(item => ({ id: item.weaponKey, name: item.name, icon: item.icon }))}
               activeId={playerData.equipment.weapon}
               onSelect={id => equipItem('weapon', id)}
+              energyByWeapon={weaponEnergy ? weaponEnergy.weapons : {}}
             />
             <StationPanel
               station={activeStation}

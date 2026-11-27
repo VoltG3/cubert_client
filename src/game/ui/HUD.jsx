@@ -3,6 +3,8 @@ import styled from 'styled-components';
 import { GameButton } from '../styles';
 import MissionTracker from './MissionTracker';
 import { formatDistance } from './missionTracker';
+import RewardNotification from './RewardNotification';
+import WeaponEnergyHUD from './WeaponEnergyHUD';
 
 const HudArea = styled.section`
   position: absolute;
@@ -97,7 +99,7 @@ const Toast = styled.div`
   text-align: center;
 `;
 
-export default function HUD({ coins = 0, health = 100, maxHealth = 100, scene = 'lobby', distanceMeters = 0, missions, toast, onSave, saveStatus = '', showSave = true, showHints = true, controls = 'WASD/Arrows move · Space jump · E interact · Click/J attack · 1-9 weapon · T chat · Q lobby · M mute' }) {
+export default function HUD({ coins = 0, health = 100, maxHealth = 100, scene = 'lobby', distanceMeters = 0, missions, weapon, weaponEnergy, serverTimeOffsetMs = 0, toast, rewardNotification, onRewardNotificationDismiss, onRewardNotificationDisplayed, onSave, saveStatus = '', showSave = true, showHints = true, controls = 'WASD/Arrows move · Space jump · E interact · Click/J attack · 1-9 weapon · T chat · Q lobby · M mute' }) {
   const maximum = Number.isFinite(maxHealth) && maxHealth > 0 ? maxHealth : 0;
   const current = Number.isFinite(health) ? Math.max(0, health) : 0;
   const percent = maximum ? Math.min(100, current / maximum * 100) : 0;
@@ -119,9 +121,15 @@ export default function HUD({ coins = 0, health = 100, maxHealth = 100, scene = 
           {scene === 'run' && <Distance>{formatDistance(distanceMeters)}</Distance>}
         </HealthRow>
         <MissionTracker scene={scene} distanceMeters={distanceMeters} missionState={missions} />
+        <WeaponEnergyHUD weapon={weapon} weaponEnergy={weaponEnergy} serverTimeOffsetMs={serverTimeOffsetMs} />
       </HudArea>
       {showHints && <Hint>{controls}</Hint>}
-      {toast && <Toast role="status">{toast}</Toast>}
+      {toast && !rewardNotification && <Toast role="status">{toast}</Toast>}
+      <RewardNotification
+        notification={rewardNotification}
+        onDismiss={onRewardNotificationDismiss}
+        onDisplayed={onRewardNotificationDisplayed}
+      />
     </>
   );
 }

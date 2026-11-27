@@ -33,10 +33,11 @@ const roomPulse = keyframes`
   0%, 100% { box-shadow: 0 0 4px #fd03; }
   50% { box-shadow: 0 0 9px #fd08; }
 `;
-const LobbyButtons = styled.div`display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; max-width: 560px;`;
+const LobbyButtons = styled.div`display: flex; flex-wrap: nowrap; justify-content: flex-start; gap: 7px; width: 100%; max-width: 560px; overflow-x: auto;`;
 const LobbyCard = styled.div`
   position: relative;
   display: grid;
+  flex: 0 0 auto;
   grid-template-columns: max-content max-content;
   grid-template-rows: auto auto;
   gap: 3px;
@@ -87,6 +88,8 @@ const PresencePopover = styled.div`
 `;
 const PresenceHeading = styled.div`color: #fd0; margin-bottom: 5px;`;
 const PlayerRow = styled.div`display: flex; align-items: center; gap: 6px; white-space: normal; overflow-wrap: anywhere;`;
+const PlayerInfo = styled.div`display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column;`;
+const PlayerEquipment = styled.small`color: #94bac5; font-size: 9px;`;
 const PlayerColor = styled.span`flex: 0 0 9px; width: 9px; height: 9px; background: ${({ $color }) => $color}; border: 1px solid #fff8;`;
 const SceneBadge = styled.span`color: ${({ $scene }) => ($scene === 'run' ? '#fd0' : $scene === 'arena' ? '#ff7b9c' : '#0ff')}; font-size: 10px;`;
 const ResetCountdown = styled.div`
@@ -127,7 +130,14 @@ function LobbyChoice({ index, room, disabled, onJoin, open, onToggle }) {
         {players.map(player => {
           var color = typeof player.playerColor === 'string' && /^#[0-9a-f]{6}$/i.test(player.playerColor) ? player.playerColor : '#00ffff';
           var scene = sceneLabels[player.scene] ? player.scene : 'lobby';
-          return <PlayerRow key={player.id}><PlayerColor $color={color} /><span>{player.username}</span><SceneBadge $scene={scene}>{sceneLabels[scene]}</SceneBadge></PlayerRow>;
+          var displayName = typeof player.displayName === 'string' ? player.displayName : player.username;
+          var equippedHatId = typeof player.equippedHatId === 'string' ? player.equippedHatId : 'none';
+          var equippedWeaponId = typeof player.equippedWeaponId === 'string' ? player.equippedWeaponId : 'fist';
+          return <PlayerRow key={player.id}>
+            <PlayerColor $color={color} />
+            <PlayerInfo><span>{displayName}</span><PlayerEquipment>HAT {equippedHatId} · WEAPON {equippedWeaponId}</PlayerEquipment></PlayerInfo>
+            <SceneBadge $scene={scene}>{sceneLabels[scene]}</SceneBadge>
+          </PlayerRow>;
         })}
         {!players.length && <div>No players online</div>}
       </PresencePopover>

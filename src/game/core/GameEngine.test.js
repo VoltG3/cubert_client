@@ -1,4 +1,4 @@
-import GameEngine from './GameEngine';
+import BaseGameEngine from './GameEngine';
 
 function makeCanvas(width = 800, height = 600) {
   const gradient = { addColorStop: jest.fn() };
@@ -14,6 +14,9 @@ function makeCanvas(width = 800, height = 600) {
     strokeRect: jest.fn(),
     moveTo: jest.fn(),
     lineTo: jest.fn(),
+    rect: jest.fn(),
+    clip: jest.fn(),
+    setLineDash: jest.fn(),
     fillText: jest.fn(),
     save: jest.fn(),
     restore: jest.fn(),
@@ -22,14 +25,63 @@ function makeCanvas(width = 800, height = 600) {
   return { width, height, getContext: jest.fn(() => ctx), ctx };
 }
 
+const GAME_CATALOG = {
+  source: 'api',
+  definitions: [
+    { objectKey: 'platform_thin', categoryKey: 'platform', name: 'Thin platform', renderType: 'rectangle', width: 120, height: 12, color: '#2a3a6a', isSolid: true, isCollectible: false, isHazard: false, isActive: true, properties: { oneWay: true } },
+    { objectKey: 'stairs_up', categoryKey: 'platform', name: 'Steps', renderType: 'rectangle', width: 48, height: 24, color: '#2a3a6a', isSolid: true, isCollectible: false, isHazard: false, isActive: true, properties: {} },
+    { objectKey: 'hazard_spike_small_red', categoryKey: 'hazard', name: 'Small spike', renderType: 'triangle', width: 24, height: 18, color: '#f05', isSolid: false, isCollectible: false, isHazard: true, isActive: true, properties: { damage: 25 } },
+    { objectKey: 'hazard_spike_tall_orange', categoryKey: 'hazard', name: 'Tall spike', renderType: 'triangle', width: 24, height: 44, color: '#f90', isSolid: false, isCollectible: false, isHazard: true, isActive: true, properties: { damage: 30 } },
+    { objectKey: 'orb_cyan', categoryKey: 'collectible', name: 'Cyan orb', renderType: 'orb', width: 16, height: 16, color: '#0ff', isSolid: false, isCollectible: true, isHazard: false, isActive: true, properties: { coinReward: 1 } },
+    ...[
+      ['station_hat_shop', 'Hat shop', 'hat-shop', { interaction: 'hats' }],
+      ['station_weapon_shop', 'Weapon shop', 'weapon-shop', { interaction: 'wps' }],
+      ['station_missions', 'Missions', 'missions', { interaction: 'ms' }],
+      ['station_arena', 'Arena', 'arena', { scene: 'arena' }],
+      ['station_bubble_run', 'Bubble Run', 'bubble-run', { scene: 'run' }]
+    ].map(([objectKey, name, iconKey, properties]) => ({ objectKey, categoryKey: 'station', name, renderType: 'station', iconKey, width: 90, height: 90, color: '#0ff', isSolid: false, isCollectible: false, isHazard: false, isActive: true, properties }))
+  ],
+  levels: [
+    {
+      levelKey: 'lobby', name: 'Lobby', generationType: 'static', worldWidth: 2300, version: 2,
+      settings: { groundOffset: 60, interactionDistance: 60 },
+      musicSequence: { sequenceId: '1', sequenceKey: 'background_lobby', intervalMs: 300, sequence: { notes: [110, 165] } },
+      spawns: { start: { x: 1044, y: 72 }, return_from_arena: { x: 1680, y: 0 }, return_from_run: { x: 2030, y: 0 } },
+      placements: [
+        { id: 'hat', categoryKey: 'station', objectKey: 'station_hat_shop', name: 'Hat shop', iconKey: 'hat-shop', color: '#0ff', x: 305, y: 0, width: 90, height: 90, properties: { interaction: 'hats' } },
+        { id: 'weapon', categoryKey: 'station', objectKey: 'station_weapon_shop', name: 'Weapon shop', iconKey: 'weapon-shop', color: '#0ff', x: 755, y: 0, width: 90, height: 90, properties: { interaction: 'wps' } },
+        { id: 'missions', categoryKey: 'station', objectKey: 'station_missions', name: 'Missions', iconKey: 'missions', color: '#0ff', x: 1205, y: 0, width: 90, height: 90, properties: { interaction: 'ms' } },
+        { id: 'arena', categoryKey: 'station', objectKey: 'station_arena', name: 'Arena', iconKey: 'arena', color: '#0ff', x: 1705, y: 0, width: 90, height: 90, properties: { scene: 'arena' } },
+        { id: 'run', categoryKey: 'station', objectKey: 'station_bubble_run', name: 'Bubble Run', iconKey: 'bubble-run', color: '#0ff', x: 2055, y: 0, width: 90, height: 90, properties: { scene: 'run' } },
+        { id: 'platform-lobby', categoryKey: 'platform', objectKey: 'platform_thin', x: 420, y: 118, width: 120, height: 12, isSolid: true, properties: { oneWay: true } }
+      ]
+    },
+    { levelKey: 'arena', name: 'Arena', generationType: 'static', worldWidth: 1700, version: 2, settings: { groundOffset: 60 }, musicSequence: { sequenceId: '2', sequenceKey: 'background_arena', intervalMs: 300, sequence: { notes: [110, 165] } }, spawns: { start: { x: 100, y: 0 } }, placements: [] },
+    { levelKey: 'run', name: 'Bubble Run', generationType: 'procedural', worldWidth: null, version: 2, settings: { groundOffset: 60, safeWidth: 300 }, musicSequence: { sequenceId: '3', sequenceKey: 'background_run', intervalMs: 300, sequence: { notes: [110, 165] } }, spawns: { start: { x: 100, y: 0 } }, placements: [] }
+  ],
+  patterns: [
+    { id: '101', levelKey: 'run', patternKey: 'default-generation', name: 'Default', weight: 50, isActive: true, width: 300, patternType: 'procedural', version: 1, pattern: { hazardKeys: ['hazard_spike_small_red', 'hazard_spike_tall_orange'], hazardWeights: [50, 50], xMin: 80, xMax: 120, y: 0, orbChance: 0.55, orbX: 230, orbCenterYMin: 60, orbCenterYMax: 169 }, placements: [] },
+    ...[
+      ['stair-challenge', 15, 400], ['floating-platforms', 12, 600], ['orb-bonus', 5, 300], ['empty-road', 10, 200], ['custom-challenge', 8, 500]
+    ].map(([patternKey, weight, width]) => ({ id: patternKey, levelKey: 'run', patternKey, name: patternKey, weight, isActive: true, width, patternType: 'fixed', version: 1, pattern: {}, placements: [] }))
+  ]
+};
+
+function GameEngine(canvas, options) {
+  const engine = new BaseGameEngine(canvas, options);
+  engine.setCatalog(GAME_CATALOG);
+  return engine;
+}
+
 function makeSharedWorld(roomId = 'lobby-1', chunks = []) {
   return {
     roomId,
     connected: true,
     world: {
       worldId: 'world-1',
-      generatorVersion: 'cubert-chunks-v1',
-      config: { chunkWidth: 1024 }
+      generatorVersion: 'cubert-patterns-v2',
+      snapshotId: 'snapshot-1',
+      config: { ...GAME_CATALOG, generatorVersion: 'cubert-patterns-v2', snapshotId: 'snapshot-1', chunkWidth: 1024, safeWidth: 300 }
     },
     chunks
   };
@@ -38,7 +90,8 @@ function makeSharedWorld(roomId = 'lobby-1', chunks = []) {
 function makeWorldChunk(chunkIndex, objects = []) {
   return {
     worldId: 'world-1',
-    generatorVersion: 'cubert-chunks-v1',
+    generatorVersion: 'cubert-patterns-v2',
+    snapshotId: 'snapshot-1',
     chunkIndex,
     startX: chunkIndex * 1024,
     width: 1024,
@@ -101,6 +154,20 @@ test('activates shop stations and enters the arena and Bubble Run scenes', () =>
   engine.destroy();
 });
 
+test('publishes the final Bubble Run distance before leaving and resetting the scene', () => {
+  const onChange = jest.fn();
+  const engine = new GameEngine(makeCanvas(), { onChange });
+  engine.changeScene('run');
+  engine.runDistance = 301;
+  onChange.mockClear();
+
+  engine.changeScene('lobby');
+
+  expect(onChange.mock.calls[0][0]).toMatchObject({ scene: 'run', distance: 301 });
+  expect(onChange.mock.calls.at(-1)[0]).toMatchObject({ scene: 'lobby', distance: 0 });
+  engine.destroy();
+});
+
 test('blocks game controls while a station panel is open and tracks collected orbs', () => {
   const onChange = jest.fn();
   const onOrbCollected = jest.fn();
@@ -113,7 +180,7 @@ test('blocks game controls while a station panel is open and tracks collected or
   engine.changeScene('run');
   engine.player.x = 200;
   engine.player.y = engine.groundY() - 10;
-  engine.generationX = 5000;
+  engine.localPatternX = 5000;
   engine.orbs = [{ x: 200, y: engine.player.y }];
   engine.updateRun();
   expect(engine.orbsCollected).toBe(1);
@@ -155,7 +222,7 @@ test('restores persisted coins and draws authenticated remote room players', () 
   engine.setCoins(75);
   engine.setRemotePlayers([{ id: 2, username: 'Bob', x: 220, y: 10, face: -1, scene: 'lobby' }]);
   expect(engine.coins).toBe(75);
-  expect(engine.getNetworkState()).toEqual({ x: 150, y: 10, face: 1, scene: 'lobby' });
+  expect(engine.getNetworkState()).toEqual({ x: 1044, y: 82, face: 1, scene: 'lobby', transitionReason: 'login/new_game' });
   expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ coins: 75 }));
   expect(canvas.ctx.fillText).toHaveBeenCalledWith('Bob', 220, 510);
   engine.destroy();
@@ -241,19 +308,20 @@ test('twinkles stars slowly and draws the original bubble loop', () => {
   engine.destroy();
 });
 
-test('renders the equipped hat without drawing the equipped weapon on the local duck', () => {
+test('renders the equipped hat and weapon on the local duck', () => {
   const canvas = makeCanvas();
   const engine = new GameEngine(canvas);
   engine.start('lobby', 'Alice');
 
+  canvas.ctx.fillText.mockClear();
   engine.setEquipment({ weapon: 'sword', hat: 'cap' });
   expect(canvas.ctx.fillText).toHaveBeenCalledWith('🧢', expect.any(Number), expect.any(Number));
   expect(canvas.ctx.fillText).not.toHaveBeenCalledWith('👊', expect.any(Number), expect.any(Number));
-  expect(canvas.ctx.fillText).not.toHaveBeenCalledWith('🗡️', expect.any(Number), expect.any(Number));
+  expect(canvas.ctx.fillText).toHaveBeenCalledWith('🗡️', expect.any(Number), expect.any(Number));
   engine.destroy();
 });
 
-test('renders square local and remote ducks with the existing long beak and no attached weapon', () => {
+test('renders square local and remote ducks with the existing long beak and equipped weapon', () => {
   const canvas = makeCanvas();
   const engine = new GameEngine(canvas);
   engine.player.x = 150;
@@ -265,7 +333,7 @@ test('renders square local and remote ducks with the existing long beak and no a
   expect(canvas.ctx.fillRect).toHaveBeenNthCalledWith(1, 140, 90, 20, 20);
   expect(canvas.ctx.fillRect).toHaveBeenNthCalledWith(2, 152, 96, 4, 4);
   expect(canvas.ctx.lineTo).toHaveBeenCalledWith(165, 103);
-  expect(canvas.ctx.fillText).not.toHaveBeenCalledWith('👊', expect.any(Number), expect.any(Number));
+  expect(canvas.ctx.fillText).toHaveBeenCalledWith('👊', expect.any(Number), expect.any(Number));
 
   engine.setRemotePlayers([{ id: 2, username: 'Bob', x: 220, y: 100, face: -1, scene: 'lobby' }]);
   canvas.ctx.fillRect.mockClear();
@@ -289,6 +357,65 @@ test('uses validated persisted player colors for local and remote duck bodies', 
   canvas.ctx.fillRectStyles.length = 0;
   engine.drawRemotePlayers(canvas.ctx);
   expect(canvas.ctx.fillRectStyles.find(entry => entry.args[2] === 20 && entry.args[3] === 20).fillStyle).toBe('#123ABC');
+  engine.destroy();
+});
+
+test('renders persisted hats and weapons for local and remote ducks', () => {
+  const canvas = makeCanvas();
+  const engine = new GameEngine(canvas);
+  engine.setEquipment({ weapon: 'sword', hat: 'cap' });
+  engine.drawPlayer(canvas.ctx);
+  expect(canvas.ctx.fillText).toHaveBeenCalledWith('🧢', expect.any(Number), expect.any(Number));
+  expect(canvas.ctx.fillText).toHaveBeenCalledWith('🗡️', expect.any(Number), expect.any(Number));
+
+  engine.setRemotePlayers([{
+    id: 2, username: 'Bob', x: 220, y: 100, face: -1, scene: 'lobby',
+    equippedHatId: 'party', equippedWeaponId: 'ray'
+  }]);
+  engine.drawRemotePlayers(canvas.ctx);
+  expect(canvas.ctx.fillText).toHaveBeenCalledWith('🎉', expect.any(Number), expect.any(Number));
+  expect(canvas.ctx.fillText).toHaveBeenCalledWith('🔫', expect.any(Number), expect.any(Number));
+  engine.destroy();
+});
+
+test('routes arena click and J attacks through the callback and 1-9 keys select available weapons', () => {
+  const canvas = makeCanvas();
+  const onArenaAttack = jest.fn();
+  const onWeaponSelect = jest.fn();
+  const engine = GameEngine(canvas, { onArenaAttack, onWeaponSelect });
+  engine.setSharedWorld(makeSharedWorld());
+  engine.start('arena', 'Alice');
+  engine.setArenaPlayerState({
+    id: 1, scene: 'arena', x: 100, y: 10, hp: 100, maxHp: 100,
+    arenaAlive: true, arenaLifeId: 'life-1', spawnProtectionUntil: 0
+  });
+  engine.setAvailableWeapons(['fist', 'sword']);
+
+  engine.handleKeyDown({ code: 'KeyJ', preventDefault: jest.fn(), target: { tagName: 'BODY' } });
+  engine.handlePointerDown({ button: 0 });
+  engine.handlePointerDown({ button: 2 });
+  engine.handleKeyDown({ code: 'Digit2', preventDefault: jest.fn(), target: { tagName: 'BODY' } });
+
+  expect(onArenaAttack).toHaveBeenCalledTimes(2);
+  expect(onWeaponSelect).toHaveBeenCalledWith('sword');
+  engine.destroy();
+});
+
+test('includes the authoritative arena life identifier in movement updates', () => {
+  const engine = new GameEngine(makeCanvas());
+  engine.start('arena', 'Alice');
+  engine.setArenaPlayerState({
+    id: 1, scene: 'arena', x: 100, y: 10, hp: 100, maxHp: 100,
+    arenaAlive: true, arenaLifeId: 'life-1', spawnProtectionUntil: 0
+  });
+
+  expect(engine.getNetworkState()).toEqual(expect.objectContaining({ scene: 'arena', arenaLifeId: 'life-1' }));
+
+  engine.setArenaPlayerState({
+    id: 1, scene: 'arena', x: 500, y: 10, hp: 100, maxHp: 100,
+    arenaAlive: true, arenaLifeId: 'life-2', spawnProtectionUntil: 0
+  });
+  expect(engine.getNetworkState()).toEqual(expect.objectContaining({ x: 500, scene: 'arena', arenaLifeId: 'life-2' }));
   engine.destroy();
 });
 
@@ -335,45 +462,49 @@ test('blinks the local duck during invulnerability instead of fading its body', 
 test('renders low red and tall orange run spikes with their distinct damage values', () => {
   const canvas = makeCanvas();
   const engine = new GameEngine(canvas);
-  engine.obstacles = [{ x: 300, height: 18, color: '#f05' }, { x: 400, height: 44, color: '#f90' }];
+  engine.obstacles = [
+    { x: 288, centerX: 300, y: 0, width: 24, height: 18, color: '#f05' },
+    { x: 388, centerX: 400, y: 0, width: 24, height: 44, color: '#f90' }
+  ];
   canvas.ctx.fillStyles.length = 0;
   engine.drawRunObjects(canvas.ctx, engine.groundY());
   expect(canvas.ctx.fillStyles).toEqual(['#f05', '#f90']);
 
   engine.scene = 'run';
-  engine.generationX = 2000;
+  engine.localPatternX = 5000;
   [[18, 25], [44, 30]].forEach(([height, damage]) => {
     engine.player.x = 100;
     engine.player.y = engine.groundY() - 10;
     engine.player.health = 100;
     engine.player.invulnerable = 0;
-    engine.obstacles = [{ x: 120, height, damage }];
+    engine.obstacles = [{ x: 108, centerX: 120, y: 0, width: 24, height, damage }];
     engine.updateRun();
     expect(engine.player.health).toBe(100 - damage);
   });
   engine.destroy();
 });
 
-test('generates low red spikes at 25 damage and tall orange spikes at 30 damage', () => {
-  const engine = new GameEngine(makeCanvas());
-  engine.scene = 'run';
-  [[0.1, 18, '#f05', 25], [0.9, 44, '#f90', 30]].forEach(([randomValue, height, color, damage]) => {
-    engine.obstacles = [];
-    engine.orbs = [];
-    engine.generationX = 500;
-    engine.player.x = 100;
-    const random = jest.spyOn(Math, 'random').mockReturnValue(randomValue);
-    try {
-      engine.updateRun();
-      expect(engine.obstacles.length).toBeGreaterThan(0);
-      expect(engine.obstacles.every(obstacle => (
-        obstacle.height === height && obstacle.color === color && obstacle.damage === damage
-      ))).toBe(true);
-    } finally {
-      random.mockRestore();
-    }
+test('generates catalog-driven run patterns deterministically without ambient randomness', () => {
+  const first = new GameEngine(makeCanvas());
+  const second = new GameEngine(makeCanvas());
+  [first, second].forEach(engine => {
+    engine.scene = 'run';
+    engine.catalog = { ...GAME_CATALOG, patterns: [GAME_CATALOG.patterns[0]] };
+    engine.localRunSeed = 'stable-seed';
+    engine.localPatternX = 300;
+    engine.generateLocalRunUntil(1500);
   });
-  engine.destroy();
+
+  expect(second.obstacles).toEqual(first.obstacles);
+  expect(second.orbs).toEqual(first.orbs);
+  expect(first.obstacles.length).toBeGreaterThan(0);
+  first.obstacles.forEach(obstacle => {
+    expect(obstacle.x).toBeGreaterThanOrEqual(380);
+    expect(obstacle.damage).toBe(obstacle.objectKey === 'hazard_spike_small_red' ? 25 : 30);
+    expect(obstacle.color).toBe(obstacle.objectKey === 'hazard_spike_small_red' ? '#f05' : '#f90');
+  });
+  first.destroy();
+  second.destroy();
 });
 
 test('renders server orb positions relative to the local ground and requests collection without local rewards', () => {
@@ -382,10 +513,11 @@ test('renders server orb positions relative to the local ground and requests col
     const onOrbCollected = jest.fn();
     const onSharedOrbCollected = jest.fn(() => Promise.resolve());
     const engine = new GameEngine(canvas, { onOrbCollected, onSharedOrbCollected });
+    const pickupSound = jest.spyOn(engine, 'playSound');
     engine.scene = 'run';
     engine.setSharedWorld(makeSharedWorld('lobby-1', [makeWorldChunk(0, [
-      { id: 'spike-1', type: 'spike', x: 250, height: 18, damage: 25 },
-      { id: 'orb-1', type: 'orb', x: 300, heightAboveGround: 100 }
+      { id: 'spike-1', type: 'spike', x: 238, centerX: 250, y: 0, width: 24, height: 18, damage: 25 },
+      { id: 'orb-1', type: 'orb', x: 292, centerX: 300, y: 92, width: 16, height: 16, heightAboveGround: 100 }
     ])]));
     engine.player.x = 300;
     engine.lastRunX = 300;
@@ -394,11 +526,16 @@ test('renders server orb positions relative to the local ground and requests col
     engine.updateRun();
 
     expect(engine.player.health).toBe(100);
-    expect(engine.orbs).toEqual([{ id: 'orb-1', x: 300, y: engine.groundY() - 100 }]);
+    expect(engine.orbs).toEqual([expect.objectContaining({ id: 'orb-1', x: 300, y: engine.groundY() - 100 })]);
     expect(engine.coins).toBe(0);
     expect(engine.lastMilestone).toBe(1);
     expect(onOrbCollected).not.toHaveBeenCalled();
-    expect(onSharedOrbCollected).toHaveBeenCalledWith(expect.objectContaining({ worldId: 'world-1', pickupId: 'orb-1' }));
+    expect(onSharedOrbCollected).toHaveBeenCalledWith(expect.objectContaining({
+      worldId: 'world-1', pickupId: 'orb-1', position: { x: 300, y: 100 }
+    }));
+    expect(pickupSound).toHaveBeenCalledWith('coin');
+    engine.updateRun();
+    expect(pickupSound.mock.calls.filter(([name]) => name === 'coin')).toHaveLength(1);
     expect(canvas.ctx.arc).toHaveBeenCalledWith(300, engine.groundY() - 100, 8, 0, Math.PI * 2);
     expect(engine.coins).toBe(0);
     canvas.ctx.lineTo.mockClear();
@@ -407,7 +544,28 @@ test('renders server orb positions relative to the local ground and requests col
     engine.drawRunObjects(canvas.ctx, engine.groundY());
     expect(canvas.ctx.lineTo).toHaveBeenCalledWith(250, engine.groundY() - 18);
     engine.destroy();
+    pickupSound.mockRestore();
   });
+});
+
+test('plays local orb pickup sound immediately and only once', () => {
+  const onOrbCollected = jest.fn();
+  const engine = new GameEngine(makeCanvas(), { onOrbCollected });
+  const pickupSound = jest.spyOn(engine, 'playSound');
+  const pickupId = 'local:1-1:pattern:1:placement:1:cycle:0';
+  engine.scene = 'run';
+  engine.player.x = 200;
+  engine.player.y = engine.groundY() - 60;
+  engine.lastRunX = 200;
+  engine.orbs = [{ id: pickupId, x: 200, y: engine.player.y }];
+
+  engine.updateRun();
+  engine.updateRun();
+
+  expect(onOrbCollected).toHaveBeenCalledWith({ pickupId, distanceMeters: 0 });
+  expect(pickupSound.mock.calls.filter(([name]) => name === 'coin')).toHaveLength(1);
+  engine.destroy();
+  pickupSound.mockRestore();
 });
 
 test('halts multiplayer movement at missing chunks without generating local geometry', () => {
@@ -422,7 +580,7 @@ test('halts multiplayer movement at missing chunks without generating local geom
 
   expect(engine.player.x).toBe(1018);
   expect(engine.player.vx).toBe(0);
-  expect(engine.generationX).toBe(500);
+  expect(engine.localPatternOrdinal).toBe(0);
   expect(engine.obstacles).toEqual([]);
   expect(onWorldChunksNeeded).toHaveBeenCalledWith(1018, 800);
 
@@ -430,7 +588,7 @@ test('halts multiplayer movement at missing chunks without generating local geom
   engine.player.vx = 8;
   engine.update();
   expect(engine.player.x).toBeGreaterThan(1018);
-  expect(engine.generationX).toBe(500);
+  expect(engine.localPatternOrdinal).toBe(0);
   engine.destroy();
 });
 
@@ -445,9 +603,9 @@ test('keeps multiplayer movement paused while disconnected and clears shared sta
 
   engine.setSharedWorld(null);
   expect(engine.sharedWorldActive).toBe(false);
-  engine.generationX = 500;
+  engine.localPatternX = 300;
   engine.updateRun();
-  expect(engine.generationX).toBeGreaterThan(500);
+  expect(engine.localPatternX).toBeGreaterThan(300);
   engine.destroy();
 });
 

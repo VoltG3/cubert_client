@@ -7,13 +7,16 @@ function isValidWorld(world) {
   return Boolean(
     world && typeof world.worldId === 'string' && world.worldId.length > 0 &&
     typeof world.generatorVersion === 'string' &&
-    Number.isInteger(world.config && world.config.chunkWidth) && world.config.chunkWidth >= 256
+    typeof world.snapshotId === 'string' && world.snapshotId.length > 0 &&
+    Number.isInteger(world.config && world.config.chunkWidth) && world.config.chunkWidth === 1024 &&
+    world.config.snapshotId === world.snapshotId &&
+    Array.isArray(world.config.levels) && Array.isArray(world.config.patterns) && Array.isArray(world.config.definitions)
   );
 }
 
 function isValidChunk(chunk, world) {
   return Boolean(
-    chunk && chunk.worldId === world.worldId && chunk.generatorVersion === world.generatorVersion &&
+    chunk && chunk.worldId === world.worldId && chunk.generatorVersion === world.generatorVersion && chunk.snapshotId === world.snapshotId &&
     Number.isInteger(chunk.chunkIndex) && chunk.chunkIndex >= 0 && chunk.chunkIndex <= MAX_CHUNK_INDEX &&
     chunk.width === world.config.chunkWidth && chunk.startX === chunk.chunkIndex * world.config.chunkWidth &&
     Array.isArray(chunk.objects)
@@ -157,17 +160,32 @@ export default class WorldChunkService {
     };
   }
 
-  collectOrb(orbId) {
+  collectOrb(orbId, position) {
     if (!this.roomId || !this.connected || !this.roomReady || !this.world || typeof orbId !== 'string') {
       return Promise.reject(new Error('Shared world is not ready to collect orbs.'));
     }
     if (this.collectedOrbIds.has(orbId)) return Promise.reject(new Error('Orb is no longer available.'));
     if (this.pendingOrbIds.has(orbId)) return Promise.reject(new Error('Orb collection is already pending.'));
+    if (position !== undefined && (!position || !Number.isFinite(position.x) || position.x < 0 ||
+      position.x > (MAX_CHUNK_INDEX + 1) * this.world.config.chunkWidth || !Number.isFinite(position.y) ||
+      position.y < -10000 || position.y > 10000)) {
+      return Promise.reject(new Error('Orb collection position is invalid.'));
+    }
     const worldId = this.world.worldId;
     const generation = this.generation;
     this.pendingOrbIds.add(orbId);
-    return this.emitWithAck('world:orb:collect', { worldId, orbId }).then(response => {
+    const request = { worldId, orbId };
+    if (position !== undefined) request.position = { x: position.x, y: position.y };
+    return this.emitWithAck('world:orb:collect', request).then(response => {
       if (generation !== this.generation) return null;
+      if (response && response.alreadyCollected === true) {
+        if (response.worldId !== worldId || response.orbId !== orbId ||
+          (typeof response.collectorId !== 'string' && !Number.isSafeInteger(response.collectorId))) {
+          throw new Error('Orb collection response is invalid.');
+        }
+        this.markOrbCollected({ worldId, orbId, collectorId: response.collectorId });
+        return null;
+      }
       if (!response || response.worldId !== worldId || response.orbId !== orbId || !Array.isArray(response.data)) {
         throw new Error('Orb collection response is invalid.');
       }

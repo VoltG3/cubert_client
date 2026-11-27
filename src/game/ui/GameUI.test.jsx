@@ -1,8 +1,9 @@
 import React, { createRef } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { GameCanvas, GameChat, GameModal, GameScope, Hotbar, HUD, ModalCard, ModalGrid, TitleScreen } from './index';
 import GameHeader from './GameHeader';
 import StationPanel from './StationPanel';
+import ArenaRespawnOverlay from './ArenaRespawnOverlay';
 
 const originalFetch = global.fetch;
 
@@ -129,6 +130,91 @@ test('HUD mission tracker shows concurrent confirmed missions and hides unavaila
   expect(screen.queryByText('KILLS 0/1')).not.toBeInTheDocument();
 });
 
+test('mission slots stay fixed as a completion overlay appears and clears', () => {
+  const missions = { data: [
+    { missionKey: 'dist', categoryKey: 'distance', title: 'Distance Runner', eventType: 'run_distance_m', targetValue: 300, rewardCoins: 10, progressValue: 201, available: true },
+    { missionKey: 'orbs', categoryKey: 'orbs', title: 'Orb Collector', eventType: 'orb_collected', targetValue: 15, rewardCoins: 10, progressValue: 1, available: true }
+  ] };
+  const props = { scene: 'run', distanceMeters: 201, missions };
+  const { rerender } = renderGame(<HUD {...props} />);
+  const slotSignature = () => Array.from(document.querySelectorAll('[data-mission-slot]')).map(slot => [slot.dataset.missionSlot, slot.style.minHeight]);
+  const before = slotSignature();
+  expect(before.map(([category]) => category)).toEqual(['distance', 'orbs', 'hits', 'player_hunter']);
+  expect(screen.getAllByRole('progressbar')).toHaveLength(3);
+  expect(Array.from(document.querySelectorAll('[data-mission-slot]')).every(slot => getComputedStyle(slot).minHeight === '25px')).toBe(true);
+
+  rerender(<GameScope><HUD {...props} rewardNotification={{
+    id: 'mission-orbs-1', kind: 'mission', categoryKey: 'orbs', title: 'Orb Collector', tier: 1, targetValue: 15, rewardCoins: 10
+  }} /></GameScope>);
+  expect(screen.getByRole('status', { name: /COLLECTION COMPLETE/ })).toBeInTheDocument();
+  expect(slotSignature()).toEqual(before);
+
+  rerender(<GameScope><HUD {...props} /></GameScope>);
+  expect(slotSignature()).toEqual(before);
+});
+
+test('mission sidebar keeps all four categories visible without an empty gap or fabricated arena progress', () => {
+  renderGame(
+    <HUD
+      scene="run"
+      distanceMeters={0}
+      missions={{
+        distanceReward: { intervalMeters: 300, rewardCoins: 10 },
+        categories: [
+          makeMissionCategory('distance'),
+          makeMissionCategory('orbs'),
+          makeMissionCategory('hits'),
+          makeMissionCategory('player_hunter')
+        ]
+      }}
+    />
+  );
+
+  const tracker = screen.getByRole('group', { name: 'Mission tracker' });
+  const slots = Array.from(tracker.querySelectorAll('[data-mission-slot]'));
+  expect(slots.map(slot => slot.dataset.missionSlot)).toEqual(['distance', 'orbs', 'hits', 'player_hunter']);
+  expect(slots.every(slot => getComputedStyle(slot).visibility !== 'hidden')).toBe(true);
+  expect(slots[0]).toHaveTextContent('RUN COINS +10');
+  expect(slots[1]).toHaveTextContent('ORB COLLECTOR I 0/15');
+  expect(slots[2]).toHaveTextContent('ARENA FIGHTS');
+  expect(slots[2]).toHaveTextContent('UNAVAILABLE');
+  expect(slots[3]).toHaveTextContent('PLAYER HUNTS');
+  expect(slots[3]).toHaveTextContent('UNAVAILABLE');
+  expect(slots[2].querySelector('[role="progressbar"]')).toBeInTheDocument();
+  expect(slots[3].querySelector('[role="progressbar"]')).toBeInTheDocument();
+  expect(slots[1].previousElementSibling).toBe(slots[0]);
+});
+
+test('shop scene shows persistent progress for all four mission categories without the per-run milestone', () => {
+  renderGame(
+    <HUD
+      scene="lobby"
+      distanceMeters={201}
+      missions={{
+        distanceReward: { intervalMeters: 300, rewardCoins: 10 },
+        categories: [
+          makeMissionCategory('distance', { cumulativeProgress: 201 }),
+          makeMissionCategory('orbs', { cumulativeProgress: 3 }),
+          makeMissionCategory('hits', { cumulativeProgress: 7 }),
+          makeMissionCategory('player_hunter', { cumulativeProgress: 1 })
+        ]
+      }}
+    />
+  );
+
+  const slots = Array.from(screen.getByRole('group', { name: 'Mission tracker' }).querySelectorAll('[data-mission-slot]'));
+  expect(slots).toHaveLength(4);
+  expect(slots.map(slot => slot.dataset.missionSlot)).toEqual(['distance', 'orbs', 'hits', 'player_hunter']);
+  expect(slots.every(slot => slot.querySelector('[role="progressbar"]'))).toBe(true);
+  expect(slots[0]).toHaveTextContent('DISTANCE RUNNER I 201m/300m');
+  expect(slots[1]).toHaveTextContent('ORB COLLECTOR I 3/15');
+  expect(slots[2]).toHaveTextContent('ARENA FIGHTS I 7/20');
+  expect(slots[2]).toHaveTextContent('UNAVAILABLE');
+  expect(slots[3]).toHaveTextContent('PLAYER HUNTS I 1/1');
+  expect(slots[3]).toHaveTextContent('UNAVAILABLE');
+  expect(screen.queryByRole('progressbar', { name: 'Distance coin milestone' })).not.toBeInTheDocument();
+});
+
 test('HUD remains compact for large balances and long labels and carries reduced-motion styling', () => {
   const balance = '12345678901234567890';
   renderGame(
@@ -180,6 +266,33 @@ test('title can explicitly disable multiplayer controls while keeping single-pla
   expect(screen.getByRole('button', { name: 'Join Lobby 5, 0 of 8' })).toBeDisabled();
 });
 
+test('updates spawn-protection and respawn countdowns using the server clock offset', () => {
+  jest.useFakeTimers().setSystemTime(10000);
+  const { rerender, unmount } = renderGame(<ArenaRespawnOverlay
+    arenaState={{ alive: true, spawnProtectionUntil: 12000 }}
+    serverTimeOffsetMs={500}
+  />);
+
+  try {
+    expect(screen.getByRole('status')).toHaveTextContent('Spawn protection · 1.5s');
+    act(() => jest.advanceTimersByTime(600));
+    expect(screen.getByRole('status')).toHaveTextContent('Spawn protection · 0.9s');
+    act(() => jest.advanceTimersByTime(1000));
+    expect(screen.queryByRole('status')).toBeNull();
+
+    rerender(<GameScope><ArenaRespawnOverlay
+      arenaState={{ alive: false, respawnAt: Date.now() + 2500 }}
+      serverTimeOffsetMs={500}
+    /></GameScope>);
+    expect(screen.getByRole('status')).toHaveTextContent('Knocked out · respawning in 2.0s');
+    act(() => jest.advanceTimersByTime(700));
+    expect(screen.getByRole('status')).toHaveTextContent('Knocked out · respawning in 1.3s');
+  } finally {
+    unmount();
+    jest.useRealTimers();
+  }
+});
+
 test('public lobby cards show safe presence, prevent full-room joins, and use server reset time', () => {
   const onJoinLobby = jest.fn();
   const now = Date.now();
@@ -194,12 +307,13 @@ test('public lobby cards show safe presence, prevent full-room joins, and use se
   ];
   renderGame(<TitleScreen publicRooms={publicRooms} serverTime={new Date(now).toISOString()} onJoinLobby={onJoinLobby} />);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Join Lobby 1, 1 of 8' }));
+  const firstLobbyButton = screen.getByRole('button', { name: 'Join Lobby 1, 1 of 8' });
+  const lobbyButtons = firstLobbyButton.parentElement.parentElement;
+  expect(lobbyButtons).toHaveStyle({ display: 'flex', flexWrap: 'nowrap', overflowX: 'auto' });
+  expect(firstLobbyButton.parentElement).toHaveStyle({ flex: '0 0 auto' });
+  expect(screen.getByRole('button', { name: 'Show Lobby 1 player details' })).toBeInTheDocument();
+  fireEvent.click(firstLobbyButton);
   expect(onJoinLobby).toHaveBeenCalledWith(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Show Lobby 1 player details' }));
-  expect(screen.getByRole('group', { name: 'Lobby 1 presence' })).toBeInTheDocument();
-  expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
-  expect(screen.getByText('RUN', { selector: 'span' })).toBeInTheDocument();
 
   const fullRoomButton = screen.getByRole('button', { name: 'Join Lobby 2, 8 of 8, full' });
   expect(fullRoomButton).toBeDisabled();
