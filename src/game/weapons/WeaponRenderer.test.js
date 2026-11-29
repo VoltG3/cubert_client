@@ -84,3 +84,30 @@ test('composes bounded non-occluding player overlays without changing persisted 
   expect(validPlayerVisualEffect('frost_overlay')).toBe(true);
   expect(validPlayerVisualEffect('blood')).toBe(false);
 });
+
+test('keeps weapon effects static and omits particles when reduced motion is requested', () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = jest.fn(() => ({ matches: true }));
+  const manager = new EffectManager();
+  const effect = {
+    eventId: 'reduced-motion-event', roomId: 'lobby-1', worldId: 'world-1', scope: 'room',
+    weaponKey: 'sword', effectKey: 'sword', x: 100, y: 10, targetX: 150, targetY: 10,
+    startedAt: 1000, expiresAt: 2000, projectileCount: 1, projectileColor: '#53f7ff'
+  };
+  manager.setContext('lobby-1', 'world-1', 'arena');
+  manager.add(effect, 1100);
+  const ctx = makeContext();
+  const drawParticles = jest.spyOn(manager.particles, 'draw');
+  try {
+    manager.draw(ctx, { now: 1100, groundY: 400, width: 800, height: 600 });
+    const firstGeometry = ctx.calls.filter(call => ['moveTo', 'lineTo', 'arc', 'strokeRect'].includes(call));
+    ctx.calls.length = 0;
+    manager.draw(ctx, { now: 1800, groundY: 400, width: 800, height: 600 });
+    expect(ctx.calls.filter(call => ['moveTo', 'lineTo', 'arc', 'strokeRect'].includes(call))).toEqual(firstGeometry);
+    expect(drawParticles).not.toHaveBeenCalled();
+  } finally {
+    manager.clear();
+    if (originalMatchMedia) window.matchMedia = originalMatchMedia;
+    else delete window.matchMedia;
+  }
+});

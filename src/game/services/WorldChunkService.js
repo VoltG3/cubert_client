@@ -24,10 +24,11 @@ function isValidChunk(chunk, world) {
 }
 
 export default class WorldChunkService {
-  constructor({ socket, onChange = () => {}, onOrbCollected = () => {}, requestTimeoutMs = 5000, maxChunks = DEFAULT_CACHE_SIZE, setTimeoutFn = (...args) => globalThis.setTimeout(...args), clearTimeoutFn = (...args) => globalThis.clearTimeout(...args) } = {}) {
+  constructor({ socket, onChange = () => {}, onOrbCollected = () => {}, onHealingItemCollected = () => {}, requestTimeoutMs = 5000, maxChunks = DEFAULT_CACHE_SIZE, setTimeoutFn = (...args) => globalThis.setTimeout(...args), clearTimeoutFn = (...args) => globalThis.clearTimeout(...args) } = {}) {
     this.socket = socket || null;
     this.onChange = onChange;
     this.onOrbCollected = onOrbCollected;
+    this.onHealingItemCollected = onHealingItemCollected;
     this.requestTimeoutMs = requestTimeoutMs;
     this.maxChunks = maxChunks;
     this.setTimeoutFn = setTimeoutFn;
@@ -35,10 +36,14 @@ export default class WorldChunkService {
     this.connected = Boolean(socket && socket.connected);
     this.roomReady = false;
     this.roomId = '';
+    this.soloWorld = false;
+    this.lastSoloPositionSentAt = 0;
     this.world = null;
     this.chunks = new Map();
     this.collectedOrbIds = new Set();
     this.pendingOrbIds = new Set();
+    this.collectedHealingItemIds = new Set();
+    this.pendingHealingItemIds = new Set();
     this.generation = 0;
     this.centerIndex = 0;
     this.protectedIndices = new Set();
@@ -50,7 +55,11 @@ export default class WorldChunkService {
     this.bootstrapAttempt = 0;
     this.error = '';
     this.orbCollectedHandler = payload => this.markOrbCollected(payload);
-    if (this.socket && typeof this.socket.on === 'function') this.socket.on('world:orb:collected', this.orbCollectedHandler);
+    this.healingItemCollectedHandler = payload => this.markHealingItemCollected(payload);
+    if (this.socket && typeof this.socket.on === 'function') {
+      this.socket.on('world:orb:collected', this.orbCollectedHandler);
+      this.socket.on('world:item:collected', this.healingItemCollectedHandler);
+    }
   }
 
   setConnected(connected) {
@@ -65,9 +74,10 @@ export default class WorldChunkService {
     this.publish();
   }
 
-  setRoom(roomId) {
+  setRoom(roomId, options = {}) {
     const nextRoomId = typeof roomId === 'string' ? roomId : '';
     const isSameRoom = nextRoomId && nextRoomId === this.roomId;
+    this.soloWorld = Boolean(options.solo && nextRoomId);
     this.generation += 1;
     this.clearRequests();
     this.roomId = nextRoomId;
@@ -79,6 +89,8 @@ export default class WorldChunkService {
       this.chunks.clear();
       this.collectedOrbIds.clear();
       this.pendingOrbIds.clear();
+      this.collectedHealingItemIds.clear();
+      this.pendingHealingItemIds.clear();
       this.centerIndex = 0;
       this.protectedIndices.clear();
     }
@@ -90,10 +102,25 @@ export default class WorldChunkService {
     return this.setRoom('');
   }
 
+  setSoloWorld(userId) {
+    if (userId === undefined || userId === null || !/^\d{1,20}$/.test(String(userId))) return Promise.reject(new Error('A signed-in player is required for a solo world.'));
+    return this.setRoom(`solo-run:${String(userId)}`, { solo: true });
+  }
+
+  updateSoloPosition(position) {
+    if (!this.soloWorld || !this.roomReady || !this.world || !this.connected || !position ||
+      !Number.isFinite(position.x) || !Number.isFinite(position.y)) return false;
+    const now = Date.now();
+    if (now - this.lastSoloPositionSentAt < 50) return false;
+    this.lastSoloPositionSentAt = now;
+    this.socket.emit('world:solo:position', { worldId: this.world.worldId, x: position.x, y: position.y });
+    return true;
+  }
+
   bootstrap() {
     if (!this.roomId || !this.connected || !this.socket) return Promise.resolve(null);
     const generation = this.generation;
-    return this.emitWithAck('world:bootstrap', {}).then(response => {
+    return this.emitWithAck('world:bootstrap', this.soloWorld ? { solo: true } : {}).then(response => {
       if (generation !== this.generation || !this.roomId) return null;
       if (!response || !isValidWorld(response.world) || !Array.isArray(response.chunks)) {
         throw new Error('World bootstrap response is invalid.');
@@ -101,8 +128,12 @@ export default class WorldChunkService {
       if (this.world && this.world.worldId !== response.world.worldId) this.chunks.clear();
       this.world = response.world;
       this.collectedOrbIds = new Set(Array.isArray(response.world.collectedOrbIds) ? response.world.collectedOrbIds.filter(id => typeof id === 'string') : []);
+      this.collectedHealingItemIds = new Set(Array.isArray(response.world.collectedHealingItemIds) ? response.world.collectedHealingItemIds.filter(id => typeof id === 'string') : []);
       this.chunks.forEach((chunk, index) => {
-        const filteredObjects = chunk.objects.filter(object => object.type !== 'orb' || !this.collectedOrbIds.has(object.id));
+        const filteredObjects = chunk.objects.filter(object =>
+          (object.type !== 'orb' || !this.collectedOrbIds.has(object.id)) &&
+          (object.type !== 'healing_item' || !this.collectedHealingItemIds.has(object.id))
+        );
         if (filteredObjects.length !== chunk.objects.length) this.chunks.set(index, { ...chunk, objects: filteredObjects });
       });
       response.chunks.forEach(chunk => this.storeChunk(chunk));
@@ -153,6 +184,7 @@ export default class WorldChunkService {
   snapshot() {
     return {
       roomId: this.roomId,
+      soloWorld: this.soloWorld,
       connected: this.connected && this.roomReady,
       world: this.world,
       chunks: Array.from(this.chunks.values()),
@@ -214,6 +246,48 @@ export default class WorldChunkService {
     return changed;
   }
 
+  collectHealingItem(pickupId) {
+    if (!this.roomId || !this.connected || !this.roomReady || !this.world || typeof pickupId !== 'string') {
+      return Promise.reject(new Error('Shared world is not ready to collect healing items.'));
+    }
+    if (this.collectedHealingItemIds.has(pickupId)) return Promise.reject(new Error('Healing item is no longer available.'));
+    if (this.pendingHealingItemIds.has(pickupId)) return Promise.reject(new Error('Healing item collection is already pending.'));
+    const worldId = this.world.worldId;
+    const generation = this.generation;
+    this.pendingHealingItemIds.add(pickupId);
+    return this.emitWithAck('world:item:collect', { worldId, pickupId }).then(response => {
+      if (generation !== this.generation) return null;
+      if (!response || response.worldId !== worldId || response.pickupId !== pickupId) throw new Error('Healing item collection response is invalid.');
+      if (response.alreadyCollected === true) {
+        this.markHealingItemCollected({ worldId, pickupId, collectorId: response.collectorId, itemKey: response.itemKey });
+        return null;
+      }
+      if (typeof response.itemKey !== 'string' || !Array.isArray(response.inventory)) throw new Error('Healing item collection response is invalid.');
+      this.markHealingItemCollected({ worldId, pickupId, collectorId: response.collectorId, itemKey: response.itemKey });
+      return response;
+    }).finally(() => this.pendingHealingItemIds.delete(pickupId));
+  }
+
+  markHealingItemCollected(payload) {
+    if (!payload || !this.world || payload.worldId !== this.world.worldId || typeof payload.pickupId !== 'string') return false;
+    this.pendingHealingItemIds.delete(payload.pickupId);
+    const wasCollected = this.collectedHealingItemIds.has(payload.pickupId);
+    this.collectedHealingItemIds.add(payload.pickupId);
+    let changed = !wasCollected;
+    this.chunks.forEach((chunk, index) => {
+      const objects = chunk.objects.filter(object => object.type !== 'healing_item' || object.id !== payload.pickupId);
+      if (objects.length !== chunk.objects.length) {
+        this.chunks.set(index, { ...chunk, objects });
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.publish();
+      this.onHealingItemCollected(payload);
+    }
+    return changed;
+  }
+
   dispose() {
     this.generation += 1;
     this.clearRequests();
@@ -222,7 +296,10 @@ export default class WorldChunkService {
     this.chunks.clear();
     this.collectedOrbIds.clear();
     this.pendingOrbIds.clear();
+    this.collectedHealingItemIds.clear();
+    this.pendingHealingItemIds.clear();
     if (this.socket && typeof this.socket.off === 'function') this.socket.off('world:orb:collected', this.orbCollectedHandler);
+    if (this.socket && typeof this.socket.off === 'function') this.socket.off('world:item:collected', this.healingItemCollectedHandler);
   }
 
   publish() {
@@ -260,7 +337,10 @@ export default class WorldChunkService {
 
   storeChunk(chunk) {
     if (!isValidChunk(chunk, this.world)) return false;
-    const objects = chunk.objects.filter(object => object.type !== 'orb' || !this.collectedOrbIds.has(object.id));
+    const objects = chunk.objects.filter(object =>
+      (object.type !== 'orb' || !this.collectedOrbIds.has(object.id)) &&
+      (object.type !== 'healing_item' || !this.collectedHealingItemIds.has(object.id))
+    );
     if (objects.length !== chunk.objects.length) chunk = { ...chunk, objects };
     this.chunks.delete(chunk.chunkIndex);
     this.chunks.set(chunk.chunkIndex, chunk);

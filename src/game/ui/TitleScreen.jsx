@@ -33,16 +33,22 @@ const roomPulse = keyframes`
   0%, 100% { box-shadow: 0 0 4px #fd03; }
   50% { box-shadow: 0 0 9px #fd08; }
 `;
-const LobbyButtons = styled.div`display: flex; flex-wrap: nowrap; justify-content: flex-start; gap: 7px; width: 100%; max-width: 560px; overflow-x: auto;`;
+const LobbyButtons = styled.div`
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  max-width: 560px;
+`;
 const LobbyCard = styled.div`
   position: relative;
   display: grid;
-  flex: 0 0 auto;
-  grid-template-columns: max-content max-content;
+  grid-template-columns: max-content;
   grid-template-rows: auto auto;
   gap: 3px;
   align-items: stretch;
-  &:hover > div, &:focus-within > div, &[data-open='true'] > div { display: block; }
+  &:hover [data-lobby-presence], &:focus-within [data-lobby-presence] { display: block; }
 `;
 const LobbyButton = styled(GameButton)`
   display: flex;
@@ -57,17 +63,6 @@ const LobbyButton = styled(GameButton)`
 `;
 const RoomBadge = styled.span`font-size: 11px; color: ${({ $full, $occupied }) => ($full ? '#ff8a4c' : $occupied ? '#fd0' : '#a9bec6')};`;
 const OnlineDot = styled.span`width: 7px; height: 7px; border-radius: 50%; background: #fd0; box-shadow: 0 0 6px #fd0;`;
-const RoomInfoButton = styled.button`
-  align-self: stretch;
-  border: 1px solid #0ff8;
-  border-radius: 4px;
-  color: #0ff;
-  background: #12122a;
-  padding: 0 7px;
-  font: 12px monospace;
-  cursor: pointer;
-  &:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-`;
 const PresencePopover = styled.div`
   display: none;
   position: absolute;
@@ -101,7 +96,7 @@ const ResetCountdown = styled.div`
 `;
 const Status = styled.p`color: ${({ theme }) => theme.colors.gold}; font-size: 12px; min-height: 16px;`;
 
-function LobbyChoice({ index, room, disabled, onJoin, open, onToggle }) {
+function LobbyChoice({ index, room, disabled, onJoin }) {
   var count = Number.isInteger(room && room.playerCount) ? room.playerCount : 0;
   var maxPlayers = Number.isInteger(room && room.maxPlayers) ? room.maxPlayers : 8;
   var players = Array.isArray(room && room.players) ? room.players.slice(0, 8) : [];
@@ -115,16 +110,13 @@ function LobbyChoice({ index, room, disabled, onJoin, open, onToggle }) {
 
   function handleJoin() { if (onJoin && !full) onJoin(index); }
   return (
-    <LobbyCard data-open={open}>
+    <LobbyCard>
       <LobbyButton aria-label={`Join Lobby ${index}, ${count} of ${maxPlayers}${full ? ', full' : ''}`} $occupied={occupied} disabled={disabled || full} onClick={handleJoin}>
         {occupied && <OnlineDot aria-hidden="true" />}
         <span>Lobby {index}</span>
         <RoomBadge $occupied={occupied} $full={full}>{full ? '🔒 ' : ''}{count}/{maxPlayers}</RoomBadge>
       </LobbyButton>
-      <RoomInfoButton type="button" aria-label={`${open ? 'Hide' : 'Show'} Lobby ${index} player details`} aria-expanded={Boolean(open)} disabled={disabled} onClick={() => onToggle(index)}>
-        i
-      </RoomInfoButton>
-      <PresencePopover style={open ? { display: 'block' } : undefined} role="group" aria-label={`Lobby ${index} presence`}>
+      <PresencePopover data-lobby-presence="" role="group" aria-label={`Lobby ${index} presence`}>
         <PresenceHeading>Lobby {index} · {count}/{maxPlayers}</PresenceHeading>
         <div>LOBBY {sceneCounts.lobby || 0} · RUN {sceneCounts.run || 0} · PVP {sceneCounts.arena || 0}</div>
         {players.map(player => {
@@ -154,7 +146,6 @@ export default function TitleScreen({
   publicRooms = [], serverTime = '',
   onNameChange, onRoomIdChange, onSinglePlayer, onCreateRoom, onJoinRoom, onJoinLobby,
 }) {
-  const [openRoom, setOpenRoom] = useState(null);
   const [clockNow, setClockNow] = useState(Date.now());
   const [serverOffset, setServerOffset] = useState(0);
 
@@ -191,10 +182,10 @@ export default function TitleScreen({
         <GameButton $danger onClick={handleJoinRoom} disabled={disabled || !multiplayerAvailable || !roomId.trim()}>Join</GameButton>
       </div>
       <LobbyLabel>PUBLIC LOBBIES (8 PLAYERS MAX)</LobbyLabel>
-      <LobbyButtons>{[1, 2, 3, 4, 5].map(index => {
+      <LobbyButtons>{[1, 2, 3, 4, 5, 6].map(index => {
         var room = publicRooms.find(item => item && item.id === `lobby-${index}`);
         var countdownRoom = room ? { ...room, clockNow: clockNow + serverOffset } : room;
-        return <LobbyChoice key={index} index={index} room={countdownRoom} disabled={disabled || !multiplayerAvailable} open={openRoom === index} onToggle={roomIndex => setOpenRoom(current => (current === roomIndex ? null : roomIndex))} onJoin={onJoinLobby} />;
+        return <LobbyChoice key={index} index={index} room={countdownRoom} disabled={disabled || !multiplayerAvailable} onJoin={onJoinLobby} />;
       })}</LobbyButtons>
       <Status role="status">{status}</Status>
     </Overlay>

@@ -17,13 +17,15 @@ export async function loadGameCatalog(fetchImpl = window.fetch.bind(window)) {
   pendingCatalog = Promise.all([
     getJson(fetchImpl, '/api/catalog/objects'),
     getJson(fetchImpl, '/api/catalog/levels'),
-    getJson(fetchImpl, '/api/catalog/generation-patterns')
-  ]).then(([objects, levels, patterns]) => {
+    getJson(fetchImpl, '/api/catalog/generation-patterns'),
+    getJson(fetchImpl, '/api/catalog/arena-bots').catch(() => null)
+  ]).then(([objects, levels, patterns, arenaBots]) => {
     cachedCatalog = {
       categories: Array.isArray(objects.categories) ? objects.categories : [],
       definitions: Array.isArray(objects.definitions) ? objects.definitions : [],
       levels: Array.isArray(levels.data) ? levels.data : [],
       patterns: Array.isArray(patterns.data) ? patterns.data : [],
+      arenaBots: arenaBots && Array.isArray(arenaBots.profiles) ? arenaBots : null,
       source: 'api',
       error: ''
     };

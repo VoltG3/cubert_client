@@ -1,9 +1,10 @@
 import React, { createRef } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { GameCanvas, GameChat, GameModal, GameScope, Hotbar, HUD, ModalCard, ModalGrid, TitleScreen } from './index';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { AdminChatModerationPanel, DuckcoinTransferPanel, GameCanvas, GameChat, GameModal, GameRestrictionNotice, GameScope, Hotbar, HUD, ModalCard, ModalGrid, PlayerFeaturePanels, PlayerStatisticsPanel, PlayerLeaderboardPanel, TitleScreen } from './index';
 import GameHeader from './GameHeader';
 import StationPanel from './StationPanel';
 import ArenaRespawnOverlay from './ArenaRespawnOverlay';
+import ArenaConnectionOverlay from './ArenaConnectionOverlay';
 
 const originalFetch = global.fetch;
 
@@ -15,7 +16,14 @@ beforeEach(() => {
         { weaponKey: 'fist', name: 'Fists', icon: '👊', price: 0, weaponType: 'melee', damage: 8 },
         { weaponKey: 'sword', name: 'Sword', icon: '🗡️', price: 800, weaponType: 'melee', damage: 20 },
         { weaponKey: 'katana', name: 'Katana', icon: '⚔️', price: 2000, weaponType: 'melee', damage: 15 }
-      ] : [
+        ] : url.endsWith('/healing-items') ? [
+          { itemKey: 'apple', name: 'Apple', price: 5, healAmount: 5, sortOrder: 1, iconKey: 'apple' },
+          { itemKey: 'chicken_leg', name: 'Chicken Leg', price: 10, healAmount: 15, sortOrder: 2, iconKey: 'chicken-leg' },
+          { itemKey: 'medkit', name: 'Medkit', price: 50, healAmount: 50, sortOrder: 3, iconKey: 'medkit' }
+        ] : url.endsWith('/accessories') ? [
+          { accessoryKey: 'none', name: 'No Beak', price: 0, renderKey: 'none' },
+          { accessoryKey: 'duck_beak', name: 'Duck Beak', price: 0, renderKey: 'duck_beak' }
+        ] : [
         { hatKey: 'none', name: 'No Hat', price: 0, renderKey: 'none' },
         { hatKey: 'cap', name: 'Red Cap', price: 40, renderKey: 'cap' }
       ]
@@ -108,6 +116,50 @@ test('HUD keeps wallet and SAVE aligned, clamps health, and formats only Bubble 
   expect(screen.getByText('HP 0/140')).toBeInTheDocument();
   expect(screen.getByRole('progressbar', { name: 'Health' })).toHaveAttribute('aria-valuemax', '140');
   expect(screen.getByRole('progressbar', { name: 'Health' }).firstChild).toHaveStyle({ width: '0%' });
+});
+
+test('healing HUD shows owned stock, active HP reserve, and continuous in-bar plus signs', () => {
+  const onToggle = jest.fn();
+  const items = [
+    { itemKey: 'apple', name: 'Apple', healAmount: 5, iconKey: 'apple' },
+    { itemKey: 'chicken_leg', name: 'Chicken Leg', healAmount: 15, iconKey: 'chicken-leg' },
+    { itemKey: 'medkit', name: 'Medkit', healAmount: 50, iconKey: 'medkit' }
+  ];
+  const props = { healingItems: items, healingInventory: [{ itemKey: 'apple', quantity: 4 }, { itemKey: 'medkit', quantity: 1 }], onToggleAutoHeal: onToggle };
+  const { rerender } = renderGame(<HUD {...props} scene="arena" health={70} maxHealth={100} healingEvent={{ eventId: 'heal-1', scene: 'arena' }} />);
+
+  const apple = screen.getByRole('button', { name: /Apple, 4 owned, heals 5 HP/ });
+  expect(apple).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByRole('button', { name: /Chicken Leg, 0 owned/ })).toBeDisabled();
+  expect(screen.getByRole('button', { name: /Medkit, 1 owned/ })).toBeEnabled();
+  expect(screen.getByRole('status', { name: 'Active HP reserve: 0 HP' })).toHaveTextContent('Reserve +0 HP');
+  expect(screen.getByRole('group', { name: 'Healing items' })).toHaveStyle({ display: 'flex', gap: '4px', width: 'max-content', overflow: 'visible' });
+  expect(apple).toHaveStyle({ width: '30px', height: '34px' });
+  expect(apple.firstElementChild).toHaveStyle({ filter: 'none', opacity: '1' });
+  const emptyChickenIcon = screen.getByRole('button', { name: /Chicken Leg, 0 owned/ }).firstElementChild;
+  expect(emptyChickenIcon).toHaveStyle({ filter: 'grayscale(1)', opacity: '.38' });
+  const medkitIcon = screen.getByRole('button', { name: /Medkit, 1 owned/ }).firstElementChild.firstElementChild;
+  expect(medkitIcon).toHaveStyle({ boxSizing: 'border-box', width: '18px', height: '14px' });
+  fireEvent.click(apple);
+  expect(onToggle).toHaveBeenCalledWith('apple');
+  rerender(<GameScope><HUD {...props} scene="arena" health={120} maxHealth={100} reserveHp={20} selectedHealingItemKey="apple" healingEvent={{ eventId: 'heal-1', scene: 'arena' }} /></GameScope>);
+  const selectedApple = screen.getByRole('button', { name: /Apple, 4 owned.*HP reserve is active/ });
+  expect(selectedApple).toHaveAttribute('aria-pressed', 'true');
+  expect(selectedApple).toHaveStyle({ outline: '2px solid #a6ffb5' });
+  const bar = screen.getByRole('progressbar', { name: 'Health' });
+  expect(screen.getByText('HP 120/100')).toBeInTheDocument();
+  expect(bar).toHaveAttribute('data-reserve-active', 'true');
+  expect(bar.querySelectorAll('[data-reserve-plus]')).toHaveLength(6);
+  expect(bar.querySelectorAll('[data-healing-plus]')).toHaveLength(3);
+  expect(bar.firstChild).toHaveStyle({ transition: 'width 750ms ease-out' });
+  expect(bar).toHaveStyle({ height: '8px', overflow: 'hidden' });
+
+  rerender(<GameScope><HUD {...props} scene="arena" health={75} maxHealth={100} reserveHp={15} selectedHealingItemKey="apple" healingEvent={{ eventId: 'heal-2', scene: 'arena' }} healingEvents={[{ eventId: 'heal-1', scene: 'arena' }, { eventId: 'heal-2', scene: 'arena' }]} /></GameScope>);
+  expect(bar.querySelectorAll('[data-reserve-plus]')).toHaveLength(6);
+  expect(bar.querySelectorAll('[data-healing-plus]')).toHaveLength(6);
+  expect(Array.from(bar.querySelectorAll('[data-reserve-plus]')).every(plus => plus.textContent === '+')).toBe(true);
+  rerender(<GameScope><HUD {...props} scene="run" health={75} maxHealth={100} reserveHp={0} selectedHealingItemKey="apple" healingEvent={null} /></GameScope>);
+  expect(screen.getByRole('progressbar', { name: 'Health' }).querySelectorAll('[data-reserve-plus]')).toHaveLength(0);
 });
 
 test('HUD mission tracker shows concurrent confirmed missions and hides unavailable or untouched definitions', () => {
@@ -252,6 +304,7 @@ test('title controls expose values and room actions', () => {
   expect(onCreateRoom).toHaveBeenCalledWith('Duck');
   expect(onJoinRoom).toHaveBeenCalledWith('room', 'Duck');
   expect(onJoinLobby).toHaveBeenCalledWith(5);
+  expect(screen.getByRole('button', { name: 'Join Lobby 6, 0 of 8' })).toBeInTheDocument();
   expect(screen.getByRole('status').textContent).toBe('Connecting');
   expect(screen.getByLabelText('Your name').maxLength).toBe(12);
   rerender(<GameScope><TitleScreen roomId="  " /></GameScope>);
@@ -264,6 +317,7 @@ test('title can explicitly disable multiplayer controls while keeping single-pla
   expect(screen.getByRole('button', { name: 'Create Room' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Join' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Join Lobby 5, 0 of 8' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Join Lobby 6, 0 of 8' })).toBeDisabled();
 });
 
 test('updates spawn-protection and respawn countdowns using the server clock offset', () => {
@@ -293,6 +347,60 @@ test('updates spawn-protection and respawn countdowns using the server clock off
   }
 });
 
+test('exposes every owned weapon through the horizontally navigable hotbar', () => {
+  const items = Array.from({ length: 21 }, (_, index) => ({ id: `weapon-${index + 1}`, name: `Weapon ${index + 1}`, icon: '🔫' }));
+  const onSelect = jest.fn();
+  renderGame(<Hotbar items={items} activeId="weapon-1" onSelect={onSelect} />);
+  expect(screen.getAllByRole('button')).toHaveLength(21);
+  expect(screen.getByRole('navigation', { name: 'Weapons' })).toHaveAttribute('aria-description', '21 owned weapons; scroll horizontally');
+  fireEvent.click(screen.getByRole('button', { name: 'Weapon 21' }));
+  expect(onSelect).toHaveBeenCalledWith('weapon-21');
+});
+
+test('allows players to hide and restore their weapon overlay from the header', () => {
+  global.EventSource = jest.fn(() => ({ close: jest.fn() }));
+  const onToggleWeaponVisibility = jest.fn();
+  const { unmount } = renderGame(<GameHeader
+    user={{ id: 1, username: 'Alice', role: 'user' }}
+    onExpired={jest.fn()} onLogout={jest.fn()}
+    isGameActive weaponVisible onToggleWeaponVisibility={onToggleWeaponVisibility}
+  />);
+  fireEvent.click(screen.getByRole('button', { name: 'Hide weapon' }));
+  expect(onToggleWeaponVisibility).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'Hide weapon' })).toHaveStyle({ width: '132px' });
+  unmount();
+});
+
+test('shows connecting, retry, and ready actions for arena entry state', () => {
+  const onCancel = jest.fn();
+  const onRetry = jest.fn();
+  const onDismiss = jest.fn();
+  const { rerender } = renderGame(<ArenaConnectionOverlay
+    connection={{ status: 'connecting', message: 'Connecting to the arena…' }}
+    onCancel={onCancel} onRetry={onRetry} onDismiss={onDismiss}
+  />);
+  expect(screen.getByRole('status')).toHaveTextContent('CONNECTING TO ARENA');
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(onCancel).toHaveBeenCalledTimes(1);
+
+  rerender(<GameScope><ArenaConnectionOverlay
+    connection={{ status: 'error', message: 'Move to the arena station before entering.' }}
+    onCancel={onCancel} onRetry={onRetry} onDismiss={onDismiss}
+  /></GameScope>);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  expect(onDismiss).toHaveBeenCalledTimes(1);
+
+  rerender(<GameScope><ArenaConnectionOverlay
+    connection={{ status: 'ready', message: 'Connected to the arena.' }}
+    onDismiss={onDismiss}
+  /></GameScope>);
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  expect(screen.getByRole('status')).toHaveTextContent('ARENA READY');
+  expect(onDismiss).toHaveBeenCalledTimes(2);
+});
+
 test('public lobby cards show safe presence, prevent full-room joins, and use server reset time', () => {
   const onJoinLobby = jest.fn();
   const now = Date.now();
@@ -309,9 +417,10 @@ test('public lobby cards show safe presence, prevent full-room joins, and use se
 
   const firstLobbyButton = screen.getByRole('button', { name: 'Join Lobby 1, 1 of 8' });
   const lobbyButtons = firstLobbyButton.parentElement.parentElement;
-  expect(lobbyButtons).toHaveStyle({ display: 'flex', flexWrap: 'nowrap', overflowX: 'auto' });
-  expect(firstLobbyButton.parentElement).toHaveStyle({ flex: '0 0 auto' });
-  expect(screen.getByRole('button', { name: 'Show Lobby 1 player details' })).toBeInTheDocument();
+  expect(lobbyButtons).toHaveStyle({ display: 'grid', gridTemplateColumns: 'repeat(3, max-content)' });
+  expect(firstLobbyButton.parentElement).toHaveStyle({ display: 'grid' });
+  expect(screen.queryByRole('button', { name: /Lobby 1 player details/ })).not.toBeInTheDocument();
+  expect(document.querySelector('[aria-label="Lobby 1 presence"]')).toHaveTextContent('LOBBY 0 · RUN 1 · PVP 0');
   fireEvent.click(firstLobbyButton);
   expect(onJoinLobby).toHaveBeenCalledWith(1);
 
@@ -365,12 +474,22 @@ test('header exposes the sound toggle and switches its accessible label when mut
   const originalEventSource = global.EventSource;
   global.EventSource = jest.fn(() => ({ close: jest.fn() }));
   const onToggleSound = jest.fn();
-  const { rerender, unmount } = renderGame(<GameHeader user={{ id: 1, username: 'Alice', role: 'user' }} onExpired={jest.fn()} onLogout={jest.fn()} onToggleSound={onToggleSound} />);
+  const onAudioVolumeChange = jest.fn();
+  const { rerender, unmount } = renderGame(<GameHeader user={{ id: 1, username: 'Alice', role: 'user' }} onExpired={jest.fn()} onLogout={jest.fn()} onToggleSound={onToggleSound} onAudioVolumeChange={onAudioVolumeChange} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Mute sound' }));
   expect(onToggleSound).toHaveBeenCalledTimes(1);
-  rerender(<GameScope><GameHeader user={{ id: 1, username: 'Alice', role: 'user' }} onExpired={jest.fn()} onLogout={jest.fn()} muted onToggleSound={onToggleSound} /></GameScope>);
+  const soundButton = screen.getByRole('button', { name: 'Mute sound' });
+  expect(soundButton).toHaveStyle({ width: '116px' });
+  fireEvent.mouseEnter(soundButton.parentElement);
+  expect(screen.getByRole('group', { name: 'Audio volume controls' })).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('slider', { name: 'Sound effects volume' }), { target: { value: '35' } });
+  fireEvent.change(screen.getByRole('slider', { name: 'Music volume' }), { target: { value: '60' } });
+  expect(onAudioVolumeChange).toHaveBeenNthCalledWith(1, 'sound', 0.35);
+  expect(onAudioVolumeChange).toHaveBeenNthCalledWith(2, 'music', 0.6);
+  rerender(<GameScope><GameHeader user={{ id: 1, username: 'Alice', role: 'user' }} onExpired={jest.fn()} onLogout={jest.fn()} muted onToggleSound={onToggleSound} onAudioVolumeChange={onAudioVolumeChange} /></GameScope>);
   expect(screen.getByRole('button', { name: 'Turn sound on' })).toBeInTheDocument();
+  expect(screen.queryByRole('group', { name: 'Audio volume controls' })).not.toBeInTheDocument();
   unmount();
   if (originalEventSource === undefined) delete global.EventSource;
   else global.EventSource = originalEventSource;
@@ -403,9 +522,76 @@ test('header uses scene-specific return actions and keeps room leaving separate'
   rerender(<GameScope><GameHeader {...headerProps} scene="lobby" /></GameScope>);
   fireEvent.click(screen.getByRole('button', { name: 'Leave room' }));
   expect(onLeaveRoom).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'Leave room' })).toHaveStyle({ height: '30px' });
+  expect(screen.getByRole('button', { name: 'Log out' })).toHaveStyle({ height: '30px' });
   unmount();
   if (originalEventSource === undefined) delete global.EventSource;
   else global.EventSource = originalEventSource;
+});
+
+test('admin moderation shows a blinking report badge and reports restriction and release actions', async () => {
+  let pending = true;
+  let restricted = false;
+  global.fetch = jest.fn(async (url, options = {}) => {
+    if (url.startsWith('/api/admin/chat/reports/') && options.method === 'PUT') {
+      pending = false;
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (url === '/api/admin/chat/reports') {
+      return { ok: true, json: async () => ({ data: pending ? [{
+        reportId: 7, senderId: '2', senderName: 'Oskar', reporterName: 'Gjest', reason: 'Harassment', body: 'Reported message'
+      }] : [] }) };
+    }
+    if (url === '/api/admin/chat/restrictions' && !options.method) {
+      return { ok: true, json: async () => ({ data: restricted ? [{ userId: '2', username: 'Oskar', reason: 'Harassment', expiresAt: new Date(Date.now() + 600000).toISOString() }] : [] }) };
+    }
+    if (url === '/api/admin/chat/restrictions/2' && options.method === 'POST') {
+      restricted = true;
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (url === '/api/admin/chat/restrictions/2' && options.method === 'DELETE') {
+      restricted = false;
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, json: async () => ({ data: [] }) };
+  });
+  renderGame(<PlayerFeaturePanels isAdmin panels={{ moderation: <AdminChatModerationPanel active /> }} />);
+
+  const moderationToggle = await screen.findByRole('button', { name: 'Chat moderation, 1 pending reports' });
+  expect(moderationToggle).toHaveTextContent('⚠');
+  fireEvent.click(moderationToggle);
+  expect(await screen.findByRole('heading', { name: 'Pending reports' })).toBeInTheDocument();
+  expect(await screen.findByText('Reported message')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Block from game for 10 minutes' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Oskar cannot play for 10 minutes. Chat remains available.');
+  const restrictRequest = global.fetch.mock.calls.find(([url, options]) => url.endsWith('/restrictions/2') && options.method === 'POST');
+  expect(JSON.parse(restrictRequest[1].body)).toEqual({ durationMinutes: 10, reason: 'Harassment' });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Mark reviewed' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Report reviewed.');
+  expect(await screen.findByText('No pending reports.')).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: 'Unblock player' }));
+  expect(await screen.findByText('Oskar is unblocked and can play again.')).toBeInTheDocument();
+});
+
+test('game restriction notice counts down and announces an expired restriction', () => {
+  jest.useFakeTimers().setSystemTime(10000);
+  const onExpire = jest.fn();
+  const restriction = { status: 'active', expiresAt: new Date(70000).toISOString() };
+  const { rerender, unmount } = renderGame(<GameRestrictionNotice restriction={restriction} onExpire={onExpire} />);
+  try {
+    expect(screen.getByRole('alert')).toHaveTextContent('Time remaining: 1:00');
+    act(() => jest.advanceTimersByTime(5000));
+    expect(screen.getByRole('alert')).toHaveTextContent('Time remaining: 0:55');
+    act(() => jest.advanceTimersByTime(55000));
+    expect(onExpire).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status')).toHaveTextContent('restriction has ended');
+    rerender(<GameScope><GameRestrictionNotice restriction={{ ...restriction, status: 'released' }} /></GameScope>);
+    expect(screen.getByRole('status')).toHaveTextContent('restriction was lifted');
+  } finally {
+    unmount();
+    jest.useRealTimers();
+  }
 });
 
 test('chat focuses, sends trimmed messages, clears and closes; Escape does not send', () => {
@@ -425,6 +611,239 @@ test('chat focuses, sends trimmed messages, clears and closes; Escape does not s
   rerender(<GameScope><GameChat open value="test" onSend={onSend} onOpenChange={onOpenChange} /></GameScope>);
   fireEvent.keyDown(screen.getByLabelText('Chat message'), { key: 'Escape' });
   expect(onSend).toHaveBeenCalledTimes(1);
+});
+
+test('player feature panels are exclusive, keyboard dismissible, and restore focus', () => {
+  renderGame(<PlayerFeaturePanels />);
+  const chatToggle = screen.getByRole('button', { name: 'Chat' });
+  const statisticsToggle = screen.getByRole('button', { name: 'Statistics' });
+  fireEvent.click(chatToggle);
+  expect(screen.getByRole('dialog', { name: 'PLAYER CHAT' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+  fireEvent.click(statisticsToggle);
+  expect(screen.queryByRole('dialog', { name: 'PLAYER CHAT' })).not.toBeInTheDocument();
+  expect(screen.getByRole('dialog', { name: 'PLAYER STATISTICS' })).toBeInTheDocument();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(statisticsToggle).toHaveFocus();
+});
+
+test('player feature navigation adds a centered, focus-managed statistics leaderboard between statistics and transfers', async () => {
+  const statistics = { totalRunDistanceM: 0, earnedDuckcoins: 0, collectedOrbs: 0, confirmedArenaHits: 0, frags: 0, deaths: 0, kdRatio: 0, runAttempts: 0, bestRunDistanceM: 0, longestRunSurvivalMs: 0, totalActiveSeconds: 0, longestActiveSessionSeconds: 0, coinsSpent: 0, coinsSent: 0, coinsReceived: 0 };
+  global.fetch = jest.fn(async () => ({
+    ok: true,
+    json: async () => ({ data: [
+      { ...statistics, userId: '1', displayName: 'Voltg3', totalRunDistanceM: 100, earnedDuckcoins: 50, frags: 2, deaths: 4 },
+      { ...statistics, userId: '2', displayName: 'Oskar', totalRunDistanceM: 400, earnedDuckcoins: 12, frags: 8, deaths: 2 },
+      { ...statistics, userId: '3', displayName: 'Gjest', totalRunDistanceM: 0, earnedDuckcoins: 0 }
+    ] })
+  }));
+  renderGame(<PlayerFeaturePanels panels={{ leaderboard: <PlayerLeaderboardPanel userId="1" /> }} />);
+  const nav = screen.getByRole('navigation', { name: 'Player features' });
+  expect(Array.from(nav.querySelectorAll('button')).map(button => button.getAttribute('aria-label'))).toEqual([
+    'Chat', 'Statistics', 'Statistics ranking', 'Duckcoin Transfer'
+  ]);
+  fireEvent.click(screen.getByRole('button', { name: 'Statistics ranking' }));
+  const dialog = await screen.findByRole('dialog', { name: 'PLAYER STATISTICS RANKING' });
+  expect(dialog).toHaveAttribute('aria-modal', 'true');
+  expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+  const table = await screen.findByRole('table', { name: 'Player rankings' });
+  expect(table.rows[1]).toHaveTextContent('1Oskar');
+  expect(table.rows[2]).toHaveTextContent('2Voltg3');
+  expect(table.rows[3]).toHaveTextContent('3Gjest');
+  expect(table.querySelectorAll('col')[1]).toHaveStyle({ width: '40%' });
+  expect(table.rows[2].querySelector('th[scope="row"]')).toHaveStyle({ color: '#ffd35a', fontWeight: 'bold' });
+  fireEvent.change(screen.getByLabelText('Rank players by'), { target: { value: 'earnedDuckcoins' } });
+  expect(table.rows[1]).toHaveTextContent('1Voltg3');
+  expect(table.rows[2]).toHaveTextContent('2Oskar');
+  expect(table.rows[3]).toHaveTextContent('3Gjest');
+  fireEvent.change(screen.getByLabelText('Rank players by'), { target: { value: 'deaths' } });
+  expect(table.rows[1]).toHaveTextContent('1Voltg3');
+  expect(table.rows[2]).toHaveTextContent('2Oskar');
+  expect(table.rows[3]).toHaveTextContent('3Gjest');
+  fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+  expect(screen.getByRole('button', { name: 'Refresh ranking' })).toHaveFocus();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'PLAYER STATISTICS RANKING' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Statistics ranking' })).toHaveFocus();
+});
+
+test('persistent chat loads history and sends a plain-text message through the authenticated socket', async () => {
+  const message = { id: '42', clientMessageId: 'message-42', senderId: '1', senderName: 'Player 1', senderColor: '#12ABEF', recipientId: null, channel: 'global', body: '<script>hello</script>', createdAt: new Date().toISOString() };
+  const socket = {
+    connected: true,
+    on: jest.fn(),
+    off: jest.fn(),
+    emit: jest.fn((event, payload, callback) => callback({ ok: true, message, duplicate: false }))
+  };
+  global.fetch = jest.fn(async url => ({
+    ok: true,
+    json: async () => {
+      if (url === '/api/chat/players') return { currentUserId: '1', data: [
+        { userId: '1', displayName: 'Player 1', online: true },
+        { userId: '2', displayName: 'Player 2', online: false },
+        { userId: '3', displayName: 'Gjest', online: true }
+      ] };
+      if (url === '/api/chat/blocks' || url === '/api/chat/mutes') return { data: [] };
+      if (url.startsWith('/api/chat/messages')) return { messages: [], hasMore: false, nextCursor: null };
+      return { ok: true };
+    }
+  }));
+  renderGame(<PlayerFeaturePanels panels={{ chat: <GameChat socket={socket} user={{ id: '1', username: 'Player 1' }} active /> }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+  expect(await screen.findByText('No messages yet.')).toBeInTheDocument();
+  const input = screen.getByLabelText('Chat message');
+  fireEvent.change(input, { target: { value: '  hello arena  ' } });
+  fireEvent.submit(input.closest('form'));
+  await waitFor(() => expect(socket.emit).toHaveBeenCalledWith('chat:send', expect.objectContaining({ channel: 'global', body: 'hello arena' }), expect.any(Function)));
+  expect(await screen.findByText('<script>hello</script>')).toBeInTheDocument();
+  expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('tab', { name: 'Private' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Private message recipient' }));
+  const onlineRecipient = await screen.findByRole('option', { name: 'Gjest online' });
+  const offlineRecipient = screen.getByRole('option', { name: 'Player 2 offline' });
+  expect(onlineRecipient.querySelector('span:last-child')).toHaveStyle({ color: '#43e89b' });
+  expect(onlineRecipient.compareDocumentPosition(offlineRecipient) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('option', { name: 'Player 1 online' })).not.toBeInTheDocument();
+  fireEvent.click(onlineRecipient);
+  const presenceHandler = socket.on.mock.calls.find(([event]) => event === 'chat:presence')[1];
+  act(() => presenceHandler({ userId: '2', online: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Private message recipient' }));
+  const updatedOnlineRecipient = screen.getByRole('option', { name: 'Player 2 online' });
+  const selectedRecipient = screen.getByRole('button', { name: 'Private message recipient' });
+  expect(screen.getByRole('option', { name: 'Gjest online' }).compareDocumentPosition(updatedOnlineRecipient) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(selectedRecipient).toHaveTextContent('Gjest');
+});
+
+test('statistics show a finite K/D value when a player has no deaths', async () => {
+  const statistics = {
+    totalRunDistanceM: 0, earnedDuckcoins: 0, collectedOrbs: 0, confirmedArenaHits: 4,
+    frags: 3, deaths: 0, kdRatio: 3, runAttempts: 0, bestRunDistanceM: 0,
+    longestRunSurvivalMs: 0, totalActiveSeconds: 0, longestActiveSessionSeconds: 0,
+    coinsSpent: 0, coinsSent: 0, coinsReceived: 0
+  };
+  global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ data: statistics }) }));
+  renderGame(<PlayerStatisticsPanel />);
+  expect(await screen.findByText('K/D ratio')).toBeInTheDocument();
+  expect(screen.getByText('K/D ratio').nextSibling).toHaveTextContent('3');
+  expect(screen.getByText('K/D ratio').nextSibling).toHaveStyle({ textAlign: 'left' });
+});
+
+test('chat applies live presence changes received before the player directory loads', async () => {
+  let resolvePlayers;
+  const playerDirectory = new Promise(resolve => { resolvePlayers = resolve; });
+  const socket = { connected: true, on: jest.fn(), off: jest.fn(), emit: jest.fn() };
+  global.fetch = jest.fn(async url => {
+    if (url === '/api/chat/players') return playerDirectory;
+    return { ok: true, json: async () => ({ data: [] }) };
+  });
+  renderGame(<PlayerFeaturePanels panels={{ chat: <GameChat socket={socket} user={{ id: '1', username: 'Player 1' }} active /> }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Private' }));
+  await waitFor(() => expect(socket.on).toHaveBeenCalledWith('chat:presence', expect.any(Function)));
+  const presenceHandler = socket.on.mock.calls.find(([event]) => event === 'chat:presence')[1];
+  act(() => presenceHandler({ userId: '2', online: true }));
+  resolvePlayers({ ok: true, json: async () => ({ currentUserId: '1', data: [
+    { userId: '1', displayName: 'Player 1', online: true },
+    { userId: '2', displayName: 'Alpha', online: false },
+    { userId: '3', displayName: 'Gjest', online: false }
+  ] }) });
+  const recipientPicker = await screen.findByRole('button', { name: 'Private message recipient' });
+  await waitFor(() => expect(recipientPicker).toBeEnabled());
+  fireEvent.click(recipientPicker);
+  expect(await screen.findByRole('option', { name: 'Alpha online' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'Gjest offline' })).toBeInTheDocument();
+});
+
+test('personal statistics stay separate from the leaderboard', async () => {
+  const statistics = {
+    totalRunDistanceM: 1200, earnedDuckcoins: 50, collectedOrbs: 6, confirmedArenaHits: 4,
+    frags: 3, deaths: 1, kdRatio: 3, runAttempts: 2, bestRunDistanceM: 800,
+    longestRunSurvivalMs: 120000, totalActiveSeconds: 3600, longestActiveSessionSeconds: 900,
+    coinsSpent: 20, coinsSent: 10, coinsReceived: 5
+  };
+  global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ data: statistics }) }));
+  renderGame(<PlayerStatisticsPanel user={{ id: '1', username: 'Voltg3' }} />);
+  expect(await screen.findByText('K/D ratio')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /K\/D ratio:/ })).toHaveAttribute('title', expect.stringContaining('player eliminations divided by deaths'));
+  expect(screen.getAllByRole('button', { name: /:/ })).toHaveLength(14);
+  expect(screen.queryByText('Compare your statistics')).not.toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+});
+
+test('chat hides directory players and blocks sends when the authenticated session identity differs', async () => {
+  const socket = { connected: true, on: jest.fn(), off: jest.fn(), emit: jest.fn() };
+  global.fetch = jest.fn(async url => ({
+    ok: true,
+    json: async () => url === '/api/chat/players'
+      ? { currentUserId: '2', data: [{ userId: '1', displayName: 'Voltg3', online: true }, { userId: '3', displayName: 'Gjest', online: true }] }
+      : { data: [] }
+  }));
+  renderGame(<GameChat socket={socket} user={{ id: '1', username: 'Voltg3' }} active />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('signed-in account has changed');
+  expect(screen.queryByLabelText('Private message recipient')).not.toBeInTheDocument();
+  expect(screen.queryByText('Gjest')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'hello' } });
+  fireEvent.submit(screen.getByLabelText('Chat message').closest('form'));
+  expect(socket.emit).not.toHaveBeenCalledWith('chat:send', expect.anything(), expect.anything());
+});
+
+test('transfer history and recipients are cleared when the API session does not match the displayed player', async () => {
+  global.fetch = jest.fn(async url => ({
+    ok: true,
+    json: async () => url === '/api/chat/players'
+      ? { currentUserId: '9', data: [{ userId: '2', displayName: 'Player 2', online: true }, { userId: '3', displayName: 'Gjest', online: false }] }
+      : url === '/api/transfers'
+        ? { data: [{ id: 'foreign-transfer', senderId: '1', senderName: 'Player 1', recipientId: '2', recipientName: 'Player 2', amount: 100, status: 'pending' }] }
+        : url === '/api/game/progress' ? { coins: 999 } : { data: [] }
+  }));
+  renderGame(<DuckcoinTransferPanel user={{ id: '2', username: 'Player 2' }} />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('signed-in account has changed');
+  expect(screen.queryByText('From Player 1')).not.toBeInTheDocument();
+  expect(screen.getByText('Available balance: 0 Duckcoins')).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: /Gjest/ })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send offer' })).toBeDisabled();
+});
+
+test('Duckcoin transfer panel marks incoming offers read and accepts them once', async () => {
+  const transfer = {
+    id: '01234567-89ab-4cde-8abc-0123456789ab', senderId: '1', senderName: 'Player 1',
+    recipientId: '2', recipientName: 'Player 2', amount: 100, message: 'For the run',
+    status: 'pending', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString()
+  };
+  const onBalanceChanged = jest.fn();
+  const socket = { on: jest.fn(), off: jest.fn() };
+  global.fetch = jest.fn(async (url, options = {}) => ({
+    ok: true,
+    json: async () => {
+      if (url === '/api/transfers') return { data: [transfer] };
+      if (url === '/api/chat/players') return { currentUserId: '2', data: [
+        { userId: '1', displayName: 'Player 1', online: true },
+        { userId: '2', displayName: 'Player 2', online: true },
+        { userId: '3', displayName: 'Gjest', online: false }
+      ] };
+      if (url === '/api/game/progress') return { coins: 50 };
+      if (url === '/api/transfers/read') return { ok: true };
+      if (url.endsWith('/accept')) return { transfer: { ...transfer, status: 'accepted' }, balances: [{ userId: '2', balance: 150 }] };
+      throw new Error(`Unexpected request: ${options.method || 'GET'} ${url}`);
+    }
+  }));
+  renderGame(<DuckcoinTransferPanel user={{ id: '2', username: 'Player 2' }} socket={socket} onBalanceChanged={onBalanceChanged} />);
+  expect(await screen.findByText('From Player 1 · 100 Duckcoins')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Transfer recipient' }));
+  expect(screen.getByRole('option', { name: 'Player 1 online' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'Gjest offline' })).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'Player 2 online' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('option', { name: 'Player 1 online' }));
+  const presenceHandler = socket.on.mock.calls.find(([event]) => event === 'chat:presence')[1];
+  act(() => presenceHandler({ userId: '3', online: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Transfer recipient' }));
+  expect(screen.getByRole('option', { name: 'Gjest online' }).compareDocumentPosition(screen.getByRole('option', { name: 'Player 1 online' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Transfer recipient' })).toHaveTextContent('Player 1');
+  expect(global.fetch).toHaveBeenCalledWith('/api/transfers/read', expect.objectContaining({ method: 'POST' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+  expect(await screen.findByText('Transfer accepted.')).toBeInTheDocument();
+  expect(onBalanceChanged).toHaveBeenCalledWith(150);
 });
 
 test('modal displays supplied content and invokes close', () => {
@@ -509,6 +928,54 @@ test('station panels expose API-backed shop purchases, equipment selection, and 
   expect(await screen.findByLabelText('Red Cap preview')).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: 'Buy · 40' }));
   expect(onBuy).toHaveBeenCalledWith('hat', expect.objectContaining({ id: 'cap', p: 40 }));
+  rerender(
+    <GameScope>
+      <StationPanel
+        station={{ a: { target: 'accessories' } }}
+        coins={100}
+        inventory={[]}
+        equipment={{ accessory: 'none' }}
+        onBuy={onBuy}
+        onEquip={onEquip}
+      />
+    </GameScope>
+  );
+  const beakPreview = await screen.findByLabelText('Duck Beak preview');
+  expect(beakPreview.querySelectorAll('[aria-hidden="true"]')).toHaveLength(1);
+  expect(beakPreview).not.toHaveTextContent('🟡');
+  expect(global.fetch).toHaveBeenCalledWith('/api/catalog/accessories', { signal: expect.any(AbortSignal) });
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Equip' }))[0]);
+  expect(onEquip).toHaveBeenCalledWith('accessory', 'duck_beak');
+
+  rerender(
+    <GameScope>
+      <StationPanel
+        station={{ a: { target: 'items' } }}
+        coins={6}
+        healingInventory={[{ itemKey: 'apple', quantity: 2 }]}
+        onBuy={onBuy}
+      />
+    </GameScope>
+  );
+  expect(await screen.findByText('Apple')).toBeInTheDocument();
+  expect(screen.getByText('+5 HP')).toBeInTheDocument();
+  expect(screen.getByText('Owned: 2')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'BUY · 5' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'BUY · 10' })).toBeDisabled();
+  expect(screen.queryByText('Purchases are server-validated; run rewards use bounded client events.')).not.toBeInTheDocument();
+  const healingCards = Array.from(document.querySelectorAll('[data-healing-item]'));
+  expect(healingCards).toHaveLength(3);
+  expect(healingCards.every(card => getComputedStyle(card).minHeight === '202px')).toBe(true);
+  const healingBuyButtons = healingCards.map(card => card.querySelector('button'));
+  expect(healingBuyButtons.map(button => button.textContent)).toEqual(['BUY · 5', 'BUY · 10', 'BUY · 50']);
+  expect(healingBuyButtons.every(button => getComputedStyle(button).width === '100%' && getComputedStyle(button).minHeight === '34px' && getComputedStyle(button).whiteSpace === 'nowrap')).toBe(true);
+  expect(screen.getByRole('img', { name: 'Apple icon' })).toHaveStyle({ filter: 'none', opacity: '1' });
+  expect(screen.getByRole('img', { name: 'Chicken Leg icon' })).toHaveStyle({ filter: 'none', opacity: '1' });
+  expect(screen.getByRole('img', { name: 'Medkit icon' })).toHaveStyle({ filter: 'none', opacity: '1' });
+  expect(screen.getByRole('button', { name: 'BUY · 5' })).toHaveStyle({ width: '100%', minHeight: '34px' });
+  fireEvent.click(screen.getByRole('button', { name: 'BUY · 5' }));
+  expect(onBuy).toHaveBeenCalledWith('healing', expect.objectContaining({ id: 'apple', healAmount: 5 }));
+  expect(global.fetch).toHaveBeenCalledWith('/api/catalog/healing-items', { signal: expect.any(AbortSignal) });
 
   rerender(
     <GameScope>

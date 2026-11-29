@@ -5,20 +5,43 @@ function activeEffects(player, now) {
     : [];
 }
 
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export function drawPlayerVisualEffects(ctx, player, x, y, now = Date.now()) {
-  if (!player || player.scene !== 'arena') return;
+  if (!player) return;
+  const healingActive = Number.isFinite(player.healingEffectUntil) && player.healingEffectUntil > now;
+  if (player.scene !== 'arena' && !healingActive) return;
   ctx.save();
+  const reduceMotion = prefersReducedMotion();
+  if (healingActive) {
+    const pulse = reduceMotion ? 0 : Math.sin(now / 90) * 2;
+    ctx.globalAlpha = reduceMotion ? 0.8 : 0.58 + 0.15 * (0.5 + 0.5 * Math.sin(now / 120));
+    ctx.fillStyle = '#9dff9f';
+    ctx.fillRect(x - 15, y - 16 + pulse, 3, 3);
+    ctx.fillRect(x + 12, y - 11 - pulse, 3, 3);
+    ctx.fillStyle = '#effff0';
+    ctx.fillRect(x - 13, y + 12 - pulse, 2, 2);
+    ctx.fillRect(x + 14, y + 10 + pulse, 2, 2);
+  }
+  if (player.scene !== 'arena') {
+    ctx.restore();
+    return;
+  }
   if (Number.isFinite(player.spawnProtectionUntil) && player.spawnProtectionUntil > now) {
     ctx.strokeStyle = '#9ff';
     ctx.lineWidth = 2;
-    ctx.globalAlpha = 0.75;
+    ctx.globalAlpha = reduceMotion ? 0.85 : 0.65 + 0.2 * (0.5 + 0.5 * Math.sin(now / 140));
     ctx.beginPath();
     ctx.arc(x, y, 16, 0, Math.PI * 2);
     ctx.stroke();
   }
   activeEffects(player, now).forEach(effect => {
     const progress = Math.max(0, Math.min(1, (now - effect.startedAt) / Math.max(1, effect.expiresAt - effect.startedAt)));
-    ctx.globalAlpha = (1 - progress) * 0.8;
+    const renderProgress = reduceMotion ? 0.5 : progress;
+    ctx.globalAlpha = (1 - renderProgress) * 0.8;
     if (effect.effectKey === 'energy_mark') {
       ctx.strokeStyle = '#75f8ff';
       ctx.lineWidth = 1;
@@ -30,7 +53,7 @@ export function drawPlayerVisualEffects(ctx, player, x, y, now = Date.now()) {
       ctx.strokeStyle = '#b7eaff';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(x, y, 17 + progress * 3, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.arc(x, y, 17 + renderProgress * 3, Math.PI * 1.05, Math.PI * 1.95);
       ctx.stroke();
       ctx.fillStyle = '#d9f7ff';
       ctx.fillRect(x - 16, y - 18, 3, 3);
@@ -58,9 +81,9 @@ export function drawPlayerVisualEffects(ctx, player, x, y, now = Date.now()) {
       ctx.strokeRect(x - 13, y - 13, 26, 26);
     } else if (effect.effectKey === 'pixel_marks') {
       ctx.fillStyle = '#baff65';
-      ctx.fillRect(x - 16, y - 18 - progress * 5, 3, 3);
-      ctx.fillRect(x + 13, y - 16 + progress * 4, 3, 3);
-      ctx.fillRect(x - 14, y + 14 - progress * 3, 2, 2);
+      ctx.fillRect(x - 16, y - 18 - renderProgress * 5, 3, 3);
+      ctx.fillRect(x + 13, y - 16 + renderProgress * 4, 3, 3);
+      ctx.fillRect(x - 14, y + 14 - renderProgress * 3, 2, 2);
     }
   });
   ctx.restore();

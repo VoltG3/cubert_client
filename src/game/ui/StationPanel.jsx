@@ -3,9 +3,10 @@ import styled, { css, keyframes } from 'styled-components';
 import GameModal, { ModalCard, ModalGrid } from './GameModal';
 import { GameButton } from '../styles';
 
-const TITLES = { hats: 'Hat Shop', wps: 'Weapon Shop', ms: 'Missions' };
-const CATALOG_ENDPOINTS = { hats: '/api/catalog/hats', wps: '/api/catalog/weapons' };
+const TITLES = { hats: 'Hat Shop', accessories: 'Accessories', items: 'Items Shop', wps: 'Weapon Shop', ms: 'Missions' };
+const CATALOG_ENDPOINTS = { hat: '/api/catalog/hats', accessory: '/api/catalog/accessories', healing: '/api/catalog/healing-items', weapon: '/api/catalog/weapons' };
 const HAT_ICONS = { none: '🦆', cap: '🧢', party: '🎉', top: '🎩', cow: '🤠', halo: '😇', prop: '🚁', wiz: '🧙', viking: '🪖', crown: '👑' };
+const HEALING_ICONS = { apple: '🍎', 'chicken-leg': '🍗' };
 const HatPreview = styled.div`
   position: relative;
   display: inline-flex;
@@ -28,9 +29,51 @@ const WeaponDamage = styled.strong`
   color: #ffd700;
   margin: 4px 0;
 `;
-const CatalogNotice = styled.p`
-  color: #fd0;
+const HealingAmount = styled.strong`
+  display: block;
+  color: #8dffa0;
+  margin: 4px 0;
+`;
+const HealingShopCard = styled(ModalCard)`
+  display: flex;
+  min-height: 202px;
+  box-sizing: border-box;
+  flex-direction: column;
+  align-items: center;
+  > strong { min-height: 28px; display: flex; align-items: center; }
+`;
+const HealingBuyButton = styled(GameButton)`
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  margin: auto 0 0;
+  padding: 6px 4px;
   font-size: 11px;
+  letter-spacing: .02em;
+  white-space: nowrap;
+`;
+const HealingIcon = styled.span`
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  filter: none;
+  opacity: 1;
+`;
+const FirstAidKit = styled.span`
+  position: relative;
+  display: inline-block;
+  width: 24px;
+  height: 19px;
+  border: 2px solid #e8f4ec;
+  border-radius: 3px;
+  background: #d7eee0;
+  box-shadow: inset 0 0 0 1px #9fb6a5;
+  &::before, &::after { content: ''; position: absolute; background: #e33; }
+  &::before { width: 12px; height: 3px; left: 4px; top: 7px; }
+  &::after { width: 3px; height: 12px; left: 8px; top: 3px; }
 `;
 const missionPulse = keyframes`
   0%, 100% { box-shadow: 0 0 0 #fd06; }
@@ -144,29 +187,47 @@ function itemIsOwned(inventory, id, price) {
   return price === 0 || inventory.some(item => (typeof item === 'string' ? item : item && item.id) === id);
 }
 
-function ShopCard({ item, kind, icon, coins, inventory, equipped, onBuy, onEquip }) {
-  const owned = itemIsOwned(inventory, item.id, item.p);
+function ShopCard({ item, kind, icon, coins, inventory, healingInventory, equipped, onBuy, onEquip }) {
+  const ownedQuantity = kind === 'healing'
+    ? (Array.isArray(healingInventory) ? healingInventory.find(entry => entry && entry.itemKey === item.id)?.quantity : 0) || 0
+    : itemIsOwned(inventory, item.id, item.p) ? 1 : 0;
+  const owned = ownedQuantity > 0;
   const selected = equipped === item.id;
   const canBuy = coins >= item.p;
+  const Card = kind === 'healing' ? HealingShopCard : ModalCard;
   function handleAction() {
+    if (kind === 'healing') {
+      if (canBuy) onBuy(kind, item);
+      return;
+    }
     if (!owned) onBuy(kind, item);
     else onEquip(kind, item.id);
   }
   return (
-    <ModalCard key={item.id}>
-      {kind === 'hat' ? (
+    <Card key={item.id} data-healing-item={kind === 'healing' ? item.id : undefined}>
+      {kind === 'healing' ? (
+        <HealingIcon role="img" aria-label={`${item.n} icon`}>
+          {item.iconKey === 'medkit' ? <FirstAidKit aria-hidden="true" /> : icon || '✚'}
+        </HealingIcon>
+      ) : kind === 'hat' || kind === 'accessory' ? (
         <HatPreview aria-label={`${item.n} preview`}>
           <span aria-hidden="true">🦆</span>
-          {item.id !== 'none' && <PreviewHat aria-hidden="true">{icon}</PreviewHat>}
+          {kind === 'hat' && item.id !== 'none' && <PreviewHat aria-hidden="true">{icon}</PreviewHat>}
         </HatPreview>
       ) : <div aria-hidden="true" style={{ fontSize: 28 }}>{icon}</div>}
       <strong>{item.n}</strong>
+      {kind === 'healing' && <HealingAmount>+{item.healAmount} HP</HealingAmount>}
       {kind === 'weapon' && <WeaponDamage>{item.d} DMG</WeaponDamage>}
       <p>{item.p ? `${item.p} duckcoins` : 'Free starter item'}</p>
-      <GameButton disabled={selected || (!owned && !canBuy)} onClick={handleAction}>
-        {selected ? 'Equipped' : owned ? 'Equip' : `Buy · ${item.p}`}
-      </GameButton>
-    </ModalCard>
+      {kind === 'healing' && <span aria-label={`${ownedQuantity} owned`}>Owned: {ownedQuantity}</span>}
+      {kind === 'healing' ? (
+        <HealingBuyButton type="button" disabled={!canBuy} onClick={handleAction}>BUY · {item.p}</HealingBuyButton>
+      ) : (
+        <GameButton type="button" disabled={selected || (!owned && !canBuy)} onClick={handleAction}>
+          {selected ? 'Equipped' : owned ? 'Equip' : `Buy · ${item.p}`}
+        </GameButton>
+      )}
+    </Card>
   );
 }
 
@@ -217,7 +278,7 @@ function MissionCard({ mission, category, recentlyCompleted = [] }) {
   );
 }
 
-export default function StationPanel({ station, coins = 0, inventory = [], equipment = {}, missions = {}, onBuy, onEquip, onClose, onRetryMissions }) {
+export default function StationPanel({ station, coins = 0, inventory = [], healingInventory = [], equipment = {}, missions = {}, onBuy, onEquip, onClose, onRetryMissions }) {
   const [catalog, setCatalog] = useState({ target: null, status: 'loading', items: [], error: '' });
   const [attempt, setAttempt] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState(null);
@@ -228,22 +289,34 @@ export default function StationPanel({ station, coins = 0, inventory = [], equip
   }, [target]);
 
   useEffect(() => {
-    if (target !== 'hats' && target !== 'wps') return undefined;
+    if (!['hats', 'accessories', 'items', 'wps'].includes(target)) return undefined;
     const controller = new AbortController();
-    const itemType = target === 'hats' ? 'hat' : 'weapon';
-    setCatalog({ target, status: 'loading', items: [], error: '' });
-    fetch(CATALOG_ENDPOINTS[target], { signal: controller.signal })
+    const itemType = target === 'hats' ? 'hat' : target === 'accessories' ? 'accessory' : target === 'items' ? 'healing' : 'weapon';
+    const catalogKey = `${target}:${itemType}`;
+    setCatalog({ target: catalogKey, status: 'loading', items: [], error: '' });
+    fetch(CATALOG_ENDPOINTS[itemType], { signal: controller.signal })
       .then(response => {
         if (!response.ok) throw new Error(`Failed to load ${itemType} catalog.`);
         return response.json();
       })
       .then(result => {
         if (!result || !Array.isArray(result.data)) throw new Error(`Invalid ${itemType} catalog response.`);
-        const items = result.data.map(item => target === 'hats' ? {
+        const items = result.data.map(item => itemType === 'hat' ? {
           id: item.hatKey,
           n: item.name,
           p: Number(item.price),
           renderKey: item.renderKey
+        } : itemType === 'accessory' ? {
+          id: item.accessoryKey,
+          n: item.name,
+          p: Number(item.price),
+          renderKey: item.renderKey
+        } : itemType === 'healing' ? {
+          id: item.itemKey,
+          n: item.name,
+          p: Number(item.price),
+          healAmount: Number(item.healAmount),
+          iconKey: item.iconKey
         } : {
           id: item.weaponKey,
           n: item.name,
@@ -259,19 +332,19 @@ export default function StationPanel({ station, coins = 0, inventory = [], equip
           big: item.isBigProjectile ? 1 : 0,
           attackSound: item.attackSound
         });
-        setCatalog({ target, status: 'loaded', items: items, error: '' });
+        setCatalog({ target: catalogKey, status: 'loaded', items: items, error: '' });
       })
       .catch(error => {
         if (error.name === 'AbortError') return;
-        setCatalog({ target, status: 'error', items: [], error: error.message || `Failed to load ${itemType} catalog.` });
+        setCatalog({ target: catalogKey, status: 'error', items: [], error: error.message || `Failed to load ${itemType} catalog.` });
       });
     return () => controller.abort();
   }, [target, attempt]);
 
   if (!TITLES[target]) return null;
 
-  const isHatShop = target === 'hats';
-  const catalogMatches = catalog.target === target;
+  const itemType = target === 'hats' ? 'hat' : target === 'accessories' ? 'accessory' : target === 'items' ? 'healing' : 'weapon';
+  const catalogMatches = catalog.target === `${target}:${itemType}`;
   const catalogStatus = catalogMatches ? catalog.status : 'loading';
   const items = catalogMatches ? catalog.items : [];
   const missionCategories = Array.isArray(missions.categories) ? missions.categories : [];
@@ -334,26 +407,26 @@ export default function StationPanel({ station, coins = 0, inventory = [], equip
       ) : (
         <>
           <p>Duckcoins: {coins}</p>
-          <CatalogNotice>Purchases are server-validated; run rewards use bounded client events.</CatalogNotice>
-          {catalogStatus === 'loading' && <p role="status">Loading {isHatShop ? 'hat' : 'weapon'} catalog…</p>}
+          {catalogStatus === 'loading' && <p role="status">Loading {itemType} catalog…</p>}
           {catalogStatus === 'error' && (
             <>
               <p role="alert">{catalog.error}</p>
               <GameButton onClick={() => setAttempt(value => value + 1)}>Retry</GameButton>
             </>
           )}
-          {catalogStatus === 'loaded' && items.length === 0 && <p role="status">No {isHatShop ? 'hats' : 'weapons'} available.</p>}
+          {catalogStatus === 'loaded' && items.length === 0 && <p role="status">No {itemType}s available.</p>}
           {catalogStatus === 'loaded' && items.length > 0 && (
             <ModalGrid>
               {items.map(item => (
                 <ShopCard
                   key={item.id}
                   item={item}
-                  kind={isHatShop ? 'hat' : 'weapon'}
-                  icon={isHatShop ? HAT_ICONS[item.renderKey] : item.i}
+                  kind={itemType}
+                  icon={itemType === 'hat' ? HAT_ICONS[item.renderKey] : itemType === 'healing' ? HEALING_ICONS[item.iconKey] : item.i}
                   coins={coins}
                   inventory={inventory}
-                  equipped={equipment[isHatShop ? 'hat' : 'weapon']}
+                  healingInventory={healingInventory}
+                  equipped={equipment[itemType]}
                   onBuy={onBuy}
                   onEquip={onEquip}
                 />

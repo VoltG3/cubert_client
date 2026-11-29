@@ -16,6 +16,7 @@ const Slot = styled.button`
   position: relative;
   border-radius: 6px;
   cursor: pointer;
+  &:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 `;
 const ChargeFill = styled.span`
   position: absolute;
@@ -43,9 +44,9 @@ export default function WeaponSlot({ item, index, active, onSelect, energy }) {
   const chargePercent = hasEnergy ? Math.max(0, Math.min(100, energy.charges / Math.max(1, energy.maxCharges) * 100)) : 0;
   const label = hasEnergy ? `${item.name}, ${energy.charges} of ${energy.maxCharges} charges` : item.name;
   return (
-    <Slot type="button" title={label} aria-label={label} aria-pressed={active} $active={active} onClick={handleSelect}>
+    <Slot type="button" title={label} aria-label={label} aria-keyshortcuts={index < 9 ? String(index + 1) : undefined} aria-pressed={active} $active={active} onClick={handleSelect}>
       <ChargeFill aria-hidden="true" $percent={chargePercent} />
-      <SlotIndex aria-hidden="true">{index + 1}</SlotIndex>
+      <SlotIndex aria-hidden="true">{index < 9 ? index + 1 : ''}</SlotIndex>
       <Icon aria-hidden="true">{item.icon}</Icon>
       {hasEnergy && <ChargeCount aria-hidden="true">{energy.charges}/{energy.maxCharges}</ChargeCount>}
     </Slot>

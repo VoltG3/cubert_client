@@ -122,6 +122,55 @@ test('removes an orb already collected by another player without returning a rew
   service.dispose();
 });
 
+test('claims a generated healing pickup once and removes it when any room member collects it', async () => {
+  const world = { ...makeWorld(), collectedHealingItemIds: [] };
+  const pickup = { id: 'world-1:0:default:1:healing-apple', type: 'healing_item', itemKey: 'apple', x: 90, centerX: 100, heightAboveGround: 10 };
+  const chunk = makeChunk(world, 0);
+  chunk.objects = [pickup];
+  const handlers = new Map();
+  const onHealingItemCollected = jest.fn();
+  const socket = {
+    connected: true,
+    on: jest.fn((event, handler) => handlers.set(event, handler)),
+    off: jest.fn((event, handler) => { if (handlers.get(event) === handler) handlers.delete(event); }),
+    emit: jest.fn((event, payload, callback) => {
+      if (event === 'world:bootstrap') callback({ world, chunks: [chunk] });
+      if (event === 'world:item:collect') {
+        handlers.get('world:item:collected')({ worldId: payload.worldId, pickupId: payload.pickupId, collectorId: '4', itemKey: 'apple' });
+        callback({ worldId: payload.worldId, pickupId: payload.pickupId, collectorId: '4', itemKey: 'apple', inventory: [{ itemKey: 'apple', quantity: 1 }] });
+      }
+    })
+  };
+  const service = new WorldChunkService({ socket, onHealingItemCollected });
+  await service.setRoom('lobby-1');
+
+  const result = await service.collectHealingItem(pickup.id);
+  expect(result.inventory).toEqual([{ itemKey: 'apple', quantity: 1 }]);
+  expect(socket.emit).toHaveBeenLastCalledWith('world:item:collect', { worldId: 'world-1', pickupId: pickup.id }, expect.any(Function));
+  expect(onHealingItemCollected).toHaveBeenCalledWith({ worldId: 'world-1', pickupId: pickup.id, collectorId: '4', itemKey: 'apple' });
+  expect(service.snapshot().chunks[0].objects).toEqual([]);
+  await expect(service.collectHealingItem(pickup.id)).rejects.toThrow('Healing item is no longer available.');
+  service.dispose();
+  expect(handlers.has('world:item:collected')).toBe(false);
+});
+
+test('personal single-player world bootstraps and resumes through the same bounded chunk service', async () => {
+  const socket = makeSocket();
+  const service = new WorldChunkService({ socket });
+  await service.setSoloWorld('4');
+
+  expect(service.snapshot()).toMatchObject({ roomId: 'solo-run:4', soloWorld: true, connected: true, world: { worldId: 'world-1' } });
+  expect(socket.requests[0]).toEqual({ event: 'world:bootstrap', payload: { solo: true } });
+  expect(service.updateSoloPosition({ x: 300, y: 20 })).toBe(true);
+  expect(socket.requests.some(request => request.event === 'world:solo:position' && request.payload.x === 300)).toBe(true);
+
+  service.setConnected(false);
+  service.setConnected(true);
+  await flushPromises();
+  expect(socket.requests.filter(request => request.event === 'world:bootstrap').every(request => request.payload.solo === true)).toBe(true);
+  service.dispose();
+});
+
 test('rejects invalid current positions before sending an orb collection request', async () => {
   const socket = makeSocket();
   const service = new WorldChunkService({ socket });

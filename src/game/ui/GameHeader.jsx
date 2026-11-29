@@ -35,11 +35,46 @@ const Presence = styled.div`
 `;
 const RoomInfo = styled.div`color: ${({ theme }) => theme.colors.gold}; min-width: max-content;`;
 const Actions = styled.div`display: flex; gap: 6px; align-items: center;`;
-const HeaderButton = styled(GameButton)`margin: 0; padding: 5px 9px; font-size: 11px;`;
+const SoundControl = styled.div`position: relative; flex: 0 0 auto;`;
+const HeaderButton = styled(GameButton)`
+  box-sizing: border-box;
+  flex: 0 0 ${({ $fixedWidth }) => $fixedWidth || 'auto'};
+  width: ${({ $fixedWidth }) => $fixedWidth || 'auto'};
+  min-width: ${({ $fixedWidth }) => $fixedWidth || '0'};
+  max-width: ${({ $fixedWidth }) => $fixedWidth || 'none'};
+  height: 30px;
+  min-height: 30px;
+  margin: 0;
+  padding: 5px 9px;
+  font-size: 11px;
+  white-space: nowrap;
+`;
+const VolumeMenu = styled.div`
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: grid;
+  gap: 9px;
+  width: 210px;
+  padding: 10px;
+  border: 1px solid #00ffff88;
+  border-radius: 4px;
+  color: #f2ffff;
+  background: #08111d;
+  box-shadow: 0 5px 14px #000b;
+  label { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; }
+  input { grid-column: 1 / -1; width: 100%; accent-color: #00ffff; }
+`;
 
-export default function GameHeader({ user, onExpired, onLogout, roomId, playerCount = 0, onLeaveRoom, onLeaveScene, scene = 'lobby', isGameActive = false, multiplayerStatus = '', muted = false, onToggleSound }) {
+export default function GameHeader({ user, onExpired, onLogout, roomId, playerCount = 0, onLeaveRoom, onLeaveScene, scene = 'lobby', isGameActive = false, multiplayerStatus = '', muted = false, onToggleSound, soundVolume = 1, musicVolume = 1, onAudioVolumeChange, weaponVisible = true, onToggleWeaponVisibility }) {
   const [users, setUsers] = useState(null);
   const [presenceStatus, setPresenceStatus] = useState('connecting');
+  const [volumeOpen, setVolumeOpen] = useState(false);
+
+  useEffect(() => {
+    if (muted) setVolumeOpen(false);
+  }, [muted]);
 
   useEffect(() => {
     let active = true;
@@ -93,7 +128,32 @@ export default function GameHeader({ user, onExpired, onLogout, roomId, playerCo
       </Presence>
       <RoomInfo>{roomId ? `Room ${roomId} · ${playerCount}/8` : multiplayerStatus}</RoomInfo>
       <Actions>
-        <HeaderButton aria-label={muted ? 'Turn sound on' : 'Mute sound'} onClick={onToggleSound}>{muted ? '🔇 Sound off' : '🔊 Sound on'}</HeaderButton>
+        <SoundControl
+          data-game-ui-control
+          onMouseEnter={() => { if (!muted) setVolumeOpen(true); }}
+          onMouseLeave={() => setVolumeOpen(false)}
+          onFocus={() => { if (!muted) setVolumeOpen(true); }}
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setVolumeOpen(false);
+          }}
+        >
+          <HeaderButton
+            $fixedWidth="116px"
+            aria-label={muted ? 'Turn sound on' : 'Mute sound'}
+            aria-expanded={!muted && volumeOpen}
+            aria-controls="game-audio-volume-controls"
+            onClick={onToggleSound}
+          >{muted ? '🔇 Sound off' : '🔊 Sound on'}</HeaderButton>
+          {!muted && volumeOpen && <VolumeMenu id="game-audio-volume-controls" role="group" aria-label="Audio volume controls">
+            <label>Sound effects <span>{Math.round(soundVolume * 100)}%</span>
+              <input aria-label="Sound effects volume" type="range" min="0" max="100" step="1" value={Math.round(soundVolume * 100)} onChange={event => onAudioVolumeChange && onAudioVolumeChange('sound', Number(event.target.value) / 100)} />
+            </label>
+            <label>Music <span>{Math.round(musicVolume * 100)}%</span>
+              <input aria-label="Music volume" type="range" min="0" max="100" step="1" value={Math.round(musicVolume * 100)} onChange={event => onAudioVolumeChange && onAudioVolumeChange('music', Number(event.target.value) / 100)} />
+            </label>
+          </VolumeMenu>}
+        </SoundControl>
+        {isGameActive && <HeaderButton $fixedWidth="132px" aria-label={weaponVisible ? 'Hide weapon' : 'Show weapon'} aria-pressed={weaponVisible} onClick={onToggleWeaponVisibility}>{weaponVisible ? '⚔️ Weapon on' : '⚔️ Weapon off'}</HeaderButton>}
         {isGameActive && (scene === 'arena' || scene === 'run'
           ? <HeaderButton onClick={onLeaveScene}>{scene === 'arena' ? 'Leave Arena' : 'Leave Bubble Run'}</HeaderButton>
           : <HeaderButton onClick={onLeaveRoom}>Leave room</HeaderButton>)}

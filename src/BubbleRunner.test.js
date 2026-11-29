@@ -46,6 +46,7 @@ jest.mock('socket.io-client', () => ({
         if (!callback) return;
         if (event === 'room:create') callback({ roomId: 'a1b2c3d4', world: mockTestWorld, players: [{ id: 8, username: 'Alice', x: 1044, y: 82, face: 1, scene: 'lobby' }] });
         else if (event === 'room:join') callback({ roomId: payload.roomId, world: mockTestWorld, players: [{ id: 8, username: 'Alice', x: 1044, y: 82, face: 1, scene: 'lobby' }] });
+        else if (event === 'arena:enter') callback({ roomId: 'a1b2c3d4', serverTime: Date.now(), players: [{ id: 8, username: 'Alice', x: 100, y: 10, face: 1, scene: 'arena', hp: 100, maxHp: 100, arenaAlive: true, arenaLifeId: 'test-life', spawnProtectionUntil: 0 }] });
         else if (event === 'world:bootstrap') {
           callback({ world: mockTestWorld, chunks: [{ worldId: mockTestWorld.worldId, generatorVersion: mockTestWorld.generatorVersion, snapshotId: mockTestWorld.snapshotId, chunkIndex: 0, startX: 0, width: 1024, objects: [] }] });
         } else if (event === 'world:chunks:request') callback({ worldId: mockTestWorld.worldId, chunks: [] });
@@ -63,6 +64,9 @@ let rafCallback;
 let missionSnapshot;
 let missionEventResponse;
 let sharedOrbResponse;
+let endedMissionSessionId;
+let healingInventoryState;
+let healingConsumeRequests;
 
 function initialMissionSnapshot() {
   return {
@@ -89,6 +93,9 @@ beforeEach(() => {
   missionSnapshot = initialMissionSnapshot();
   missionEventResponse = null;
   sharedOrbResponse = null;
+  endedMissionSessionId = null;
+  healingInventoryState = [];
+  healingConsumeRequests = [];
   io.mockImplementation(() => {
     const handlers = {};
     return {
@@ -101,6 +108,7 @@ beforeEach(() => {
         if (!callback) return;
         if (event === 'room:create') callback({ roomId: 'a1b2c3d4', world: mockTestWorld, players: [{ id: 8, username: 'Alice', x: 1044, y: 82, face: 1, scene: 'lobby' }] });
         else if (event === 'room:join') callback({ roomId: payload.roomId, world: mockTestWorld, players: [{ id: 8, username: 'Alice', x: 1044, y: 82, face: 1, scene: 'lobby' }] });
+        else if (event === 'arena:enter') callback({ roomId: 'a1b2c3d4', serverTime: Date.now(), players: [{ id: 8, username: 'Alice', x: 100, y: 10, face: 1, scene: 'arena', hp: 100, maxHp: 100, arenaAlive: true, arenaLifeId: 'test-life', spawnProtectionUntil: 0 }] });
         else if (event === 'world:bootstrap') {
           callback({ world: mockTestWorld, chunks: [{ worldId: mockTestWorld.worldId, generatorVersion: mockTestWorld.generatorVersion, snapshotId: mockTestWorld.snapshotId, chunkIndex: 0, startX: 0, width: 1024, objects: [] }] });
         } else if (event === 'world:chunks:request') callback({ worldId: mockTestWorld.worldId, chunks: [] });
@@ -137,6 +145,13 @@ beforeEach(() => {
         { weaponKey: 'sword', name: 'Sword', icon: '🗡️', price: 800, damage: 20 }
       ] }) });
     }
+    if (url === '/api/catalog/healing-items') {
+      return Promise.resolve({ ok: true, json: async () => ({ data: [
+        { itemKey: 'apple', name: 'Apple', price: 5, healAmount: 5, sortOrder: 1, iconKey: 'apple' },
+        { itemKey: 'chicken_leg', name: 'Chicken Leg', price: 10, healAmount: 15, sortOrder: 2, iconKey: 'chicken-leg' },
+        { itemKey: 'medkit', name: 'Medkit', price: 50, healAmount: 50, sortOrder: 3, iconKey: 'medkit' }
+      ] }) });
+    }
     if (url === '/api/catalog/hats') {
       return Promise.resolve({ ok: true, json: async () => ({ data: [
         { hatKey: 'none', name: 'No Hat', price: 0, renderKey: 'none' },
@@ -146,11 +161,33 @@ beforeEach(() => {
     if (url === '/api/missions') {
       return Promise.resolve({ ok: true, json: async () => missionSnapshot });
     }
+    if (url === '/api/game/progress' && options.method !== 'PUT') {
+      return Promise.resolve({ ok: true, json: async () => ({ coins: 42, healing_inventory: healingInventoryState }) });
+    }
+    if (url === '/api/game/items/consume') {
+      const request = JSON.parse(options.body);
+      healingConsumeRequests.push(request);
+      const completeConsumption = () => {
+        const amounts = { apple: 5, chicken_leg: 15, medkit: 50 };
+        const entry = healingInventoryState.find(item => item.itemKey === request.itemKey);
+        if (!entry || entry.quantity < 1) return { ok: false, status: 409, json: async () => ({ error: 'No healing items remain.' }) };
+        const inventory = healingInventoryState.map(item => item.itemKey === request.itemKey
+          ? { ...item, quantity: item.quantity - 1 } : item).filter(item => item.quantity > 0);
+        healingInventoryState = inventory;
+        return { ok: true, status: 200, json: async () => ({
+          itemKey: request.itemKey, healAmount: amounts[request.itemKey], balance: 42, inventory
+        }) };
+      };
+      return Promise.resolve(completeConsumption());
+    }
     if (url === '/api/game/purchase') {
       return Promise.resolve({ ok: true, json: async () => ({ balance: 2, inventory: ['cap'] }) });
     }
     if (url === '/api/missions/run-sessions') {
       const { sessionId } = JSON.parse(options.body);
+      if (sessionId === endedMissionSessionId) {
+        return Promise.resolve({ ok: false, status: 410, json: async () => ({ error: 'Run session has already ended.' }) });
+      }
       return Promise.resolve({ ok: true, status: 201, json: async () => ({ sessionId, nextSequence: 1 }) });
     }
     if (url === '/api/missions/events') {
@@ -195,6 +232,78 @@ test('loads persisted coins and starts the single-player engine', async () => {
   expect(cancel).toHaveBeenCalledWith(1);
 });
 
+test('activating a reserve is free, damage consumes only the used item, and reactivation uses remaining stock', async () => {
+  healingInventoryState = [{ itemKey: 'apple', quantity: 3 }];
+  let engine;
+  const hpUpdates = [];
+  const publish = GameEngine.prototype.publish;
+  const publishSpy = jest.spyOn(GameEngine.prototype, 'publish').mockImplementation(function(...args) {
+    engine = this;
+    if (this.player && hpUpdates[hpUpdates.length - 1] !== this.player.health) hpUpdates.push(this.player.health);
+    return publish.apply(this, args);
+  });
+  const { unmount } = render(<BubbleRunner user={{ id: 8, username: 'Alice', role: 'user' }} onExpired={jest.fn()} onLogout={jest.fn()} />);
+
+  try {
+    await startSinglePlayer();
+    await screen.findByRole('button', { name: /Apple, 3 owned/ });
+    expect(engine).toBeTruthy();
+    engine.changeScene('run');
+    fireEvent.click(screen.getByRole('button', { name: /Apple, 3 owned/ }));
+    expect(engine.player.health).toBe(115);
+    expect(screen.getByText('HP 115/100')).toBeInTheDocument();
+    expect(healingConsumeRequests).toHaveLength(0);
+    expect(healingInventoryState).toEqual([{ itemKey: 'apple', quantity: 3 }]);
+
+    act(() => {
+      engine.applyPlayerDamage(2);
+      engine.publish(true);
+    });
+    expect(engine.player.health).toBe(113);
+    await waitFor(() => expect(healingConsumeRequests).toHaveLength(1));
+    await waitFor(() => expect(healingInventoryState).toEqual([{ itemKey: 'apple', quantity: 2 }]));
+    expect(hpUpdates).toContain(113);
+
+    fireEvent.click(screen.getByRole('button', { name: /Apple, 2 owned.*HP reserve is active/ }));
+    expect(engine.player.health).toBe(100);
+    expect(healingConsumeRequests).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /Apple, 2 owned/ }));
+    expect(engine.player.health).toBe(110);
+    expect(healingConsumeRequests).toHaveLength(1);
+  } finally {
+    unmount();
+    publishSpy.mockRestore();
+  }
+});
+
+test('deactivating an unused reserve restores base HP without consuming any stock', async () => {
+  healingInventoryState = [{ itemKey: 'apple', quantity: 3 }];
+  let engine;
+  const publish = GameEngine.prototype.publish;
+  const publishSpy = jest.spyOn(GameEngine.prototype, 'publish').mockImplementation(function(...args) {
+    engine = this;
+    return publish.apply(this, args);
+  });
+  const { unmount } = render(<BubbleRunner user={{ id: 8, username: 'Alice', role: 'user' }} onExpired={jest.fn()} onLogout={jest.fn()} />);
+
+  try {
+    await startSinglePlayer();
+    await screen.findByRole('button', { name: /Apple, 3 owned/ });
+    engine.changeScene('run');
+    fireEvent.click(screen.getByRole('button', { name: /Apple, 3 owned/ }));
+    expect(engine.player.health).toBe(115);
+    expect(healingConsumeRequests).toHaveLength(0);
+    expect(healingInventoryState).toEqual([{ itemKey: 'apple', quantity: 3 }]);
+    fireEvent.click(screen.getByRole('button', { name: /Apple, 3 owned.*HP reserve is active/ }));
+    expect(engine.player.health).toBe(100);
+    expect(healingConsumeRequests).toHaveLength(0);
+    expect(healingInventoryState).toEqual([{ itemKey: 'apple', quantity: 3 }]);
+  } finally {
+    unmount();
+    publishSpy.mockRestore();
+  }
+});
+
 test('resends a previously queued local pattern pickup identifier unchanged', async () => {
   const pickupId = 'local:4294967295-4294967295:pattern:123456:placement:1234567890123456789:cycle:0';
   const storageKey = 'cubert-mission-events-8';
@@ -226,7 +335,7 @@ test('manual save persists equipment without sending client-controlled balances 
   await waitFor(() => {
     expect(global.fetch).toHaveBeenCalledWith('/api/game/progress', expect.objectContaining({
       method: 'PUT',
-      body: JSON.stringify({ player_equpement: { weapon: 'fist', hat: 'none' } })
+      body: JSON.stringify({ player_equpement: { weapon: 'fist', hat: 'none', accessory: 'duck_beak' } })
     }));
   });
   expect(await screen.findByRole('button', { name: '✓ Saved' })).toBeInTheDocument();
@@ -242,7 +351,7 @@ test('allows leaving a single-player game and returns to the title screen', asyn
   expect(cancel).toHaveBeenCalledWith(1);
   expect(global.fetch).toHaveBeenCalledWith('/api/game/progress', expect.objectContaining({
     method: 'PUT',
-    body: JSON.stringify({ player_equpement: { weapon: 'fist', hat: 'none' } })
+    body: JSON.stringify({ player_equpement: { weapon: 'fist', hat: 'none', accessory: 'duck_beak' } })
   }));
 });
 
@@ -267,8 +376,7 @@ test('subscribes to the public room directory and refreshes occupancy from serve
     }]
   }));
   expect(screen.getByRole('button', { name: 'Join Lobby 1, 1 of 8' })).toBeEnabled();
-  fireEvent.click(screen.getByRole('button', { name: 'Show Lobby 1 player details' }));
-  expect(screen.getByText('Bob')).toBeInTheDocument();
+  expect(document.querySelector('[aria-label="Lobby 1 presence"]')).toHaveTextContent('Bob');
 
   act(() => socket.handlers['rooms:update']({
     serverTime: new Date().toISOString(),
@@ -441,6 +549,30 @@ test('starts a run session and sends ordered server-managed distance events', as
   expect(finalDistanceEvent).toMatchObject({ type: 'run_distance_m', sessionId });
   expect(await screen.findByRole('button', { name: 'Leave room' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Single Player' })).not.toBeInTheDocument();
+});
+
+test('discards queued events for an ended run and continues syncing later sessions', async () => {
+  const endedSessionId = '11111111-1111-4111-8111-111111111111';
+  const nextSessionId = '22222222-2222-4222-8222-222222222222';
+  endedMissionSessionId = endedSessionId;
+  window.sessionStorage.setItem('cubert-mission-events-8', JSON.stringify([
+    {
+      kind: 'event', sessionId: endedSessionId, nextSequence: 1, lastQueuedDistance: 100,
+      eventId: 'ended-event-0001', type: 'run_distance_m', distanceMeters: 100
+    },
+    {
+      kind: 'event', sessionId: nextSessionId, nextSequence: 1, lastQueuedDistance: 75,
+      eventId: 'next-event-0001', type: 'run_distance_m', distanceMeters: 75
+    }
+  ]));
+
+  render(<BubbleRunner user={{ id: 8, username: 'Alice', role: 'user' }} onExpired={jest.fn()} onLogout={jest.fn()} />);
+
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('/api/missions/events', expect.objectContaining({ method: 'POST' })));
+  await waitFor(() => expect(window.sessionStorage.getItem('cubert-mission-events-8')).toBeNull());
+  expect(global.fetch.mock.calls.some(([url, options]) => url === '/api/missions/run-sessions' && JSON.parse(options.body).sessionId === endedSessionId)).toBe(true);
+  expect(global.fetch.mock.calls.some(([url, options]) => url === '/api/missions/events' && JSON.parse(options.body).sessionId === nextSessionId)).toBe(true);
+  expect(await screen.findByRole('alert')).toHaveTextContent('queued progress from an ended run could not be recovered');
 });
 
 test('shows confirmed mission completion once, keeps the wallet server-owned, and does not replay on reconnect', async () => {
@@ -624,7 +756,7 @@ test('E opens the nearby hat shop and purchases are persisted', async () => {
     }));
     const saveCall = global.fetch.mock.calls.find(([url, options]) => url === '/api/game/progress' && options && options.method === 'PUT');
     expect(saveCall).toBeDefined();
-    expect(JSON.parse(saveCall[1].body)).toEqual({ player_equpement: { weapon: 'fist', hat: 'cap' } });
+    expect(JSON.parse(saveCall[1].body)).toEqual({ player_equpement: { weapon: 'fist', hat: 'cap', accessory: 'duck_beak' } });
   });
   expect(screen.getByLabelText('2 duckcoins')).toBeInTheDocument();
   expect(getContext.mock.results[0].value.fillText).toHaveBeenCalledWith('🧢', expect.any(Number), expect.any(Number));
@@ -651,7 +783,7 @@ test('creates a live room and displays the authenticated room header', async () 
   expect(cancel).toHaveBeenCalledWith(1);
   expect(global.fetch).toHaveBeenCalledWith('/api/game/progress', expect.objectContaining({
     method: 'PUT',
-    body: JSON.stringify({ player_equpement: { weapon: 'fist', hat: 'none' } })
+    body: JSON.stringify({ player_equpement: { weapon: 'fist', hat: 'none', accessory: 'duck_beak' } })
   }));
   emit.mockClear();
   act(() => {

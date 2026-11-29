@@ -3,18 +3,18 @@ import styled from 'styled-components';
 
 const Overlay = styled.aside`
   position: absolute;
-  top: 16px;
+  top: 50%;
   left: 50%;
   z-index: ${({ theme }) => theme.layers.toast};
-  transform: translateX(-50%);
-  padding: 9px 14px;
+  transform: translate(-50%, -50%);
+  padding: 14px 20px;
   border: 1px solid rgba(255, 255, 255, .28);
   background: rgba(8, 12, 24, .86);
   color: #fff;
-  font: 13px ${({ theme }) => theme.font};
+  font: 15px ${({ theme }) => theme.font};
   text-align: center;
   pointer-events: none;
-  @media (max-width: 600px) { top: 58px; }
+  @media (max-width: 600px) { top: 50%; }
 `;
 
 export default function ArenaRespawnOverlay({ arenaState, serverTimeOffsetMs = 0 }) {

@@ -5,6 +5,11 @@ import { getWeaponEffect } from '../weapons/WeaponRegistry';
 const MAX_ACTIVE_EFFECTS = 128;
 const MAX_SEEN_EVENTS = 1024;
 
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 function validEffect(effect, roomId, worldId) {
   if (!effect || typeof effect.eventId !== 'string' || effect.eventId.length > 128 || effect.scope !== 'room' ||
     effect.roomId !== roomId || effect.worldId !== worldId || typeof effect.weaponKey !== 'string' ||
@@ -65,13 +70,14 @@ export default class EffectManager {
 
   draw(ctx, { now = Date.now(), camera = 0, groundY = 0, width = 0, height = 0 } = {}) {
     if (this.scene !== 'arena') return;
+    const reduceMotion = prefersReducedMotion();
     this.effects.forEach((effect, eventId) => {
       if (effect.expiresAt <= now) {
         this.effects.delete(eventId);
         return;
       }
       const duration = Math.max(1, effect.expiresAt - effect.startedAt);
-      const progress = Math.max(0, Math.min(1, (now - effect.startedAt) / duration));
+      const progress = reduceMotion ? 0.5 : Math.max(0, Math.min(1, (now - effect.startedAt) / duration));
       const point = {
         startX: effect.x - camera,
         startY: groundY - effect.y,
@@ -79,13 +85,13 @@ export default class EffectManager {
         endY: groundY - effect.targetY,
         viewportWidth: width,
         viewportHeight: height,
-        ageMs: Math.max(0, now - effect.startedAt)
+        ageMs: reduceMotion ? 0 : Math.max(0, now - effect.startedAt)
       };
       ctx.save();
       drawWeaponEffect(ctx, effect, progress, point);
       ctx.restore();
     });
-    this.particles.draw(ctx, { now: now, camera: camera, groundY: groundY });
+    if (!reduceMotion) this.particles.draw(ctx, { now: now, camera: camera, groundY: groundY });
   }
 
   clear() {

@@ -79,16 +79,25 @@ test('does not show the dashboard on a direct URL while session verification is 
   expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
 });
 
-test('returns to login when a disconnected presence stream reveals an expired session', async () => {
-  global.fetch = jest.fn()
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) })
-    .mockResolvedValueOnce({ ok: false, status: 401 });
+test('returns to login when presence disconnects and the next session check is expired', async () => {
+  let sessionChecks = 0;
+  global.fetch = jest.fn(async url => {
+    if (url === '/api/auth/me') {
+      sessionChecks += 1;
+      return sessionChecks <= 2
+        ? { ok: true, status: 200, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) }
+        : { ok: false, status: 401 };
+    }
+    if (url === '/api/chat/restriction') return { ok: true, json: async () => ({ data: null }) };
+    if (url === '/api/game/progress') return { ok: true, json: async () => ({ coins: 0, inventory: [], equipment: {}, missions: { progress: {}, completed: [] } }) };
+    return { ok: true, json: async () => ({ balance: 0, data: [] }) };
+  });
   render(<App />);
   await screen.findByRole('heading', { name: 'BUBBLE RUNNER' });
   const source = sources[0];
   act(() => source.onerror());
+  await waitFor(() => expect(screen.getByLabelText('User presence')).toHaveTextContent('Disconnected'));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
   await screen.findByRole('button', { name: 'Sign in' });
   expect(screen.queryByRole('heading', { name: 'BUBBLE RUNNER' })).not.toBeInTheDocument();
   expect(source.close).toHaveBeenCalled();
@@ -98,7 +107,9 @@ test('rechecks the session on focus without treating server errors as expiration
   global.fetch = jest.fn()
     .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: null }) })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) })
     .mockResolvedValueOnce({ ok: false, status: 500 })
     .mockResolvedValueOnce({ ok: false, status: 401 });
   render(<App />);
@@ -108,6 +119,26 @@ test('rechecks the session on focus without treating server errors as expiration
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   expect(screen.queryByRole('heading', { name: 'BUBBLE RUNNER' })).not.toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('Your session has expired');
+});
+
+test('refreshes the authenticated player when another tab broadcasts a session change', async () => {
+  let sessionChecks = 0;
+  global.fetch = jest.fn(async url => {
+    if (url === '/api/auth/me') {
+      sessionChecks += 1;
+      return { ok: true, json: async () => ({ user: sessionChecks === 1
+        ? { id: 1, username: 'Alice', role: 'user' }
+        : { id: 2, username: 'Bob', role: 'user' } }) };
+    }
+    if (url === '/api/game/progress') return { ok: true, json: async () => ({ coins: 0, inventory: [], equipment: {}, missions: { progress: {}, completed: [] } }) };
+    if (url === '/api/chat/restriction') return { ok: true, json: async () => ({ data: null }) };
+    return { ok: true, json: async () => ({ data: [] }) };
+  });
+  render(<App />);
+  await screen.findByText('Alice · user');
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'cubert-auth-session-change' })));
+  await screen.findByText('Bob · user');
+  expect(global.fetch).toHaveBeenCalledWith('/api/auth/me', { cache: 'no-store' });
 });
 
 test('renders login form', async () => {
@@ -123,7 +154,9 @@ test('shows presence snapshots and connection status, and closes on logout', asy
   global.fetch = jest.fn()
     .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: null }) })
     .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) })
     .mockResolvedValueOnce({ ok: true, status: 200 })
     .mockResolvedValueOnce({ ok: true });
   render(<App />);
@@ -151,11 +184,18 @@ test('shows presence snapshots and connection status, and closes on logout', asy
 });
 
 test('opens presence after login and closes it on unmount', async () => {
-  global.fetch = jest.fn()
-    .mockResolvedValueOnce({ ok: false, status: 401 })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) });
+  const user = { id: 1, username: 'Alice', role: 'user' };
+  let sessionChecks = 0;
+  global.fetch = jest.fn(async (url, options = {}) => {
+    if (url === '/api/auth/me') {
+      sessionChecks += 1;
+      return sessionChecks === 1 ? { ok: false, status: 401 } : { ok: true, status: 200, json: async () => ({ user }) };
+    }
+    if (url === '/api/auth/login') return { ok: true, json: async () => ({ user }) };
+    if (url === '/api/chat/restriction') return { ok: true, json: async () => ({ data: null }) };
+    if (url === '/api/game/progress') return { ok: true, json: async () => ({ coins: 0, inventory: [], equipment: {}, missions: { progress: {}, completed: [] } }) };
+    return { ok: true, json: async () => ({ balance: 0, data: [] }) };
+  });
   const { unmount } = render(<App />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled());
   fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Alice' } });

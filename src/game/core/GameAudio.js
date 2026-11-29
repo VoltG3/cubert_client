@@ -3,16 +3,37 @@ const SOUND = {
   coin: () => [[880, 0.08, 'square', 0.06], [1320, 0.12, 'square', 0.06, null, 0.07]],
   hurt: () => [[180, 0.2, 'sawtooth', 0.1, 60]],
   click: () => [[600, 0.05, 'square', 0.04]],
+  heal: () => [[660, 0.1, 'sine', 0.055, 820], [880, 0.12, 'triangle', 0.045, 1040, 0.08]],
   buy: () => [[523, 0.12, 'square', 0.06], [659, 0.12, 'square', 0.06, null, 0.07], [784, 0.12, 'square', 0.06, null, 0.14]],
   win: () => [[523, 0.18, 'triangle', 0.09], [659, 0.18, 'triangle', 0.09, null, 0.11], [784, 0.18, 'triangle', 0.09, null, 0.22], [1047, 0.18, 'triangle', 0.09, null, 0.33]],
   error: () => [[150, 0.2, 'square', 0.06]],
 };
 
+const SOUND_GAIN_BOOST = 4;
+const MUSIC_GAIN_BOOST = 7.5;
+
+function normalizedVolume(value) {
+  const volume = Number(value);
+  return Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
+}
+
+function amplifiedVolume(volume, boost) {
+  return Math.min(1, Math.max(0, volume * boost));
+}
+
+function setGain(gain, volume, at, duration) {
+  gain.gain.setValueAtTime(volume, at);
+  if (volume > 0) gain.gain.exponentialRampToValueAtTime(0.001, at + duration);
+}
+
 export default class GameAudio {
   constructor(audioWindow = window) {
     this.audioWindow = audioWindow;
     this.context = null;
+    this.audioOutput = null;
     this.muted = false;
+    this.soundVolume = 0.4;
+    this.musicVolume = 0.4;
     this.musicTimer = null;
     this.musicStep = 0;
     this.soundRecipes = new Map();
@@ -66,6 +87,29 @@ export default class GameAudio {
     else this.startMusic();
   }
 
+  setVolume(channel, volume) {
+    if (channel !== 'sound' && channel !== 'music') return;
+    this[`${channel}Volume`] = normalizedVolume(volume);
+  }
+
+  getAudioOutput() {
+    if (!this.context) return null;
+    if (this.audioOutput) return this.audioOutput;
+    if (typeof this.context.createDynamicsCompressor !== 'function') {
+      this.audioOutput = this.context.destination;
+      return this.audioOutput;
+    }
+    const compressor = this.context.createDynamicsCompressor();
+    compressor.threshold.value = -12;
+    compressor.knee.value = 8;
+    compressor.ratio.value = 8;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.18;
+    compressor.connect(this.context.destination);
+    this.audioOutput = compressor;
+    return this.audioOutput;
+  }
+
   startMusic() {
     if (!this.context || this.muted || this.musicTimer !== null || !this.musicSequence) return;
     this.playMusicNote();
@@ -102,7 +146,7 @@ export default class GameAudio {
         sound.recipe.events.forEach(event => {
           const at = start + (Number(event.delayMs) || 0) / 1000;
           if (event.kind === 'noise') {
-            this.playNoise((Number(event.durationMs) || 0) / 1000, (Number(event.volume) || 0) * (Number(sound.volume) || 1), at);
+            this.playNoise((Number(event.durationMs) || 0) / 1000, amplifiedVolume((Number(event.volume) || 0) * (Number(sound.volume) || 1) * this.soundVolume, SOUND_GAIN_BOOST), at);
             return;
           }
           if (event.kind !== 'oscillator' || !Number.isFinite(Number(event.frequency))) return;
@@ -114,10 +158,9 @@ export default class GameAudio {
           if (Number.isFinite(Number(event.endFrequency)) && event.endFrequency !== null) {
             oscillator.frequency.exponentialRampToValueAtTime(Number(event.endFrequency), at + duration);
           }
-          gain.gain.setValueAtTime((Number(event.volume) || 0) * (Number(sound.volume) || 1), at);
-          gain.gain.exponentialRampToValueAtTime(0.001, at + duration);
+          setGain(gain, amplifiedVolume((Number(event.volume) || 0) * (Number(sound.volume) || 1) * this.soundVolume, SOUND_GAIN_BOOST), at, duration);
           oscillator.connect(gain);
-          gain.connect(this.context.destination);
+          gain.connect(this.getAudioOutput());
           oscillator.start(at);
           oscillator.stop(at + duration);
         });
@@ -130,14 +173,13 @@ export default class GameAudio {
         oscillator.type = type;
         oscillator.frequency.setValueAtTime(frequency, at);
         if (endFrequency) oscillator.frequency.exponentialRampToValueAtTime(endFrequency, at + duration);
-        gain.gain.setValueAtTime(volume, at);
-        gain.gain.exponentialRampToValueAtTime(0.001, at + duration);
+        setGain(gain, amplifiedVolume(volume * this.soundVolume, SOUND_GAIN_BOOST), at, duration);
         oscillator.connect(gain);
-        gain.connect(this.context.destination);
+        gain.connect(this.getAudioOutput());
         oscillator.start(at);
         oscillator.stop(at + duration);
       });
-      if (name === 'hurt') this.playNoise(0.1, 0.1, start);
+      if (name === 'hurt') this.playNoise(0.1, amplifiedVolume(0.1 * this.soundVolume, SOUND_GAIN_BOOST), start);
     } catch {
       // Audio is an optional enhancement and must not interrupt game input.
     }
@@ -156,10 +198,9 @@ export default class GameAudio {
     const gain = this.context.createGain();
     oscillator.type = settings.type || 'triangle';
     oscillator.frequency.setValueAtTime(Number(notes[this.musicStep % notes.length]) * multiplier, at);
-    gain.gain.setValueAtTime(Number(settings.volume) || 0.035, at);
-    gain.gain.exponentialRampToValueAtTime(0.001, at + duration);
+    setGain(gain, amplifiedVolume((Number(settings.volume) || 0.035) * this.musicVolume, MUSIC_GAIN_BOOST), at, duration);
     oscillator.connect(gain);
-    gain.connect(this.context.destination);
+    gain.connect(this.getAudioOutput());
     oscillator.start(at);
     oscillator.stop(at + duration);
 
@@ -172,10 +213,9 @@ export default class GameAudio {
       const bassDuration = (Number(bassSettings.durationMs === undefined ? bassSettings.bassDurationMs : bassSettings.durationMs) || 200) / 1000;
       bass.type = bassSettings.type || bassSettings.bassType || 'square';
       bass.frequency.setValueAtTime(Number(bassSettings.frequency === undefined ? bassSettings.bassFrequency : bassSettings.frequency) || 55, at);
-      bassGain.gain.setValueAtTime(Number(bassSettings.volume === undefined ? bassSettings.bassVolume : bassSettings.volume) || 0.04, at);
-      bassGain.gain.exponentialRampToValueAtTime(0.001, at + bassDuration);
+      setGain(bassGain, amplifiedVolume((Number(bassSettings.volume === undefined ? bassSettings.bassVolume : bassSettings.volume) || 0.04) * this.musicVolume, MUSIC_GAIN_BOOST), at, bassDuration);
       bass.connect(bassGain);
-      bassGain.connect(this.context.destination);
+      bassGain.connect(this.getAudioOutput());
       bass.start(at);
       bass.stop(at + bassDuration);
     }
@@ -192,7 +232,7 @@ export default class GameAudio {
     source.buffer = buffer;
     gain.gain.value = volume;
     source.connect(gain);
-    gain.connect(this.context.destination);
+    gain.connect(this.getAudioOutput());
     source.start(start);
   }
 

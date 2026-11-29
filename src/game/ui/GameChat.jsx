@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import styled from 'styled-components';
 import { GameInput } from '../styles';
+import PersistentGameChat from './PersistentGameChat';
 
 const Chat = styled.section`
   position: absolute;
@@ -27,7 +28,7 @@ const Message = styled.div`
 `;
 const Input = styled(GameInput)`width: 100%; margin-top: 3px;`;
 
-export default function GameChat({ messages = [], open = false, value = '', onChange, onSend, onOpenChange }) {
+function LegacyGameChat({ messages = [], open = false, value = '', onChange, onSend, onOpenChange }) {
   const inputRef = useRef(null);
   useEffect(() => { if (open && inputRef.current) inputRef.current.focus(); }, [open]);
 
@@ -52,4 +53,10 @@ export default function GameChat({ messages = [], open = false, value = '', onCh
       {open && <Input ref={inputRef} aria-label="Chat message" maxLength={140} autoComplete="off" placeholder="Message or /help" value={value} onChange={handleChange} onBlur={handleBlur} onKeyDown={handleKeyDown} />}
     </Chat>
   );
+}
+
+export default function GameChat(props) {
+  return props.socket && props.user
+    ? <PersistentGameChat {...props} />
+    : <LegacyGameChat {...props} />;
 }
