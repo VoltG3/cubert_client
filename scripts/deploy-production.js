@@ -88,26 +88,31 @@ function deploy(config) {
     '[ -f "$target/.cubert-client-root" ] && [ "$(cat "$target/.cubert-client-root")" = "cubert-client-production" ] || { printf "Refusing an unmarked or mismatched client target.\\n" >&2; exit 1; }',
     `mkdir -p "$HOME/.cubert-deploy/client/releases/${release}" "$HOME/.cubert-deploy/client/backups/${release}"`
   ].join('\n'));
-  const rsyncSsh = `ssh -p ${config.port} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10`;
-  run('rsync', ['-a', '-e', rsyncSsh, `${path.join(root, 'build')}/`, `${config.user}@${config.host}:${stageRelative}/`]);
   const activation = [
     'set -Eeuo pipefail',
     `target="$HOME/${config.target}"`,
     `stage="$HOME/${stageRelative}"`,
     `backup="$HOME/.cubert-deploy/client/backups/${release}"`,
     '[ "$(cat "$target/.cubert-client-root" 2>/dev/null || true)" = "cubert-client-production" ] || { printf "Client target marker mismatch.\\n" >&2; exit 1; }',
+    'trap \'rm -rf -- "$stage"\' EXIT',
     '[ -s "$stage/index.html" ] && [ -s "$stage/.htaccess" ] || { printf "Staged client release is incomplete.\\n" >&2; exit 1; }',
     'if [ -f "$target/index.html" ]; then cp -p "$target/index.html" "$backup/index.html"; else : > "$backup/index.absent"; fi',
     'if [ -f "$target/.htaccess" ]; then cp -p "$target/.htaccess" "$backup/htaccess"; else : > "$backup/htaccess.absent"; fi',
-    'rsync -a --exclude=index.html --exclude=.htaccess "$stage/" "$target/"',
+    'find "$stage" -mindepth 1 -maxdepth 1 ! -name index.html ! -name .htaccess -exec cp -a -- {} "$target/" +',
     `cp "$stage/.htaccess" "$target/.htaccess.next.${release}" && mv -f "$target/.htaccess.next.${release}" "$target/.htaccess"`,
     `cp "$stage/index.html" "$target/.index.next.${release}" && mv -f "$target/.index.next.${release}" "$target/index.html"`,
     'printf "' + release + '\\n" > "$HOME/.cubert-deploy/client/current.next" && mv -f "$HOME/.cubert-deploy/client/current.next" "$HOME/.cubert-deploy/client/current"',
     `printf "Client release ${release} activated. Rollback with: node scripts/deploy-production.js --rollback ${release}\\n"`
   ].join('\n');
   try {
+    run('scp', [
+      '-r', '-P', config.port,
+      '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10',
+      `${path.join(root, 'build')}/.`, `${config.user}@${config.host}:${stageRelative}/`
+    ]);
     remote(config, activation);
   } catch (error) {
+    try { remote(config, ['set -eu', `stage="$HOME/${stageRelative}"`, 'rm -rf -- "$stage"'].join('\n')); } catch (_cleanupError) { /* Remote cleanup is best effort; never hide the deployment failure. */ }
     try { rollback(config, release); } catch (_rollbackError) { /* Keep both failures local and never print deployment secrets. */ }
     throw error;
   }
@@ -117,7 +122,11 @@ try {
   const args = process.argv.slice(2);
   const config = deploymentConfig();
   if (args[0] === '--rollback' && args[1]) rollback(config, args[1]);
-  else if (args.length) throw new Error('Usage: node scripts/deploy-production.js [--rollback RELEASE_ID]');
+  else if (args.length === 1 && args[0] === '--build-ready') {
+    verifyBuild();
+    deploy(config);
+  }
+  else if (args.length) throw new Error('Usage: node scripts/deploy-production.js [--build-ready | --rollback RELEASE_ID]');
   else {
     run('npm', ['run', 'build']);
     verifyBuild();
