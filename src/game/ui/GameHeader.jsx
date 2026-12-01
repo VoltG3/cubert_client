@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import styled from 'styled-components';
+import { apiFetch as fetch, createAuthenticatedEventSource } from '../../api/client';
 import { GameButton } from '../styles';
 
 const HeaderBar = styled.header`
@@ -88,7 +89,7 @@ export default function GameHeader({ user, onExpired, onLogout, roomId, playerCo
     }
     setUsers(null);
     setPresenceStatus('connecting');
-    const source = new EventSource('/api/auth/presence');
+    const source = createAuthenticatedEventSource('/api/auth/presence');
     source.onopen = () => { if (active) setPresenceStatus('connected'); };
     source.onmessage = event => {
       try {

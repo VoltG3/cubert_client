@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { io } from 'socket.io-client';
 import App from './App';
+import { apiFetch } from './api/client';
+import { AuthProvider, useAuth } from './auth/AuthContext';
 
 jest.mock('socket.io-client', () => ({
   io: jest.fn(() => {
@@ -23,6 +25,25 @@ let sources;
 let canvasContext;
 let animationFrame;
 let cancelFrame;
+const testCsrfToken = 'A'.repeat(43);
+
+function apiResponse(body = {}, status = 200) {
+  return { ok: status >= 200 && status < 300, status, json: async () => body };
+}
+
+function configureAppFetch(sessionResponse = () => apiResponse({ user: { id: 1, username: 'Alice', role: 'user' } })) {
+  global.fetch = jest.fn(async url => {
+    if (url === '/api/auth/csrf') return apiResponse({ csrfToken: testCsrfToken });
+    if (url === '/api/auth/me') return sessionResponse();
+    if (url === '/api/auth/login') return apiResponse({ user: { id: 1, username: 'Alice', role: 'user' } });
+    if (url === '/api/auth/logout') return apiResponse({}, 204);
+    if (url === '/api/game/progress') return apiResponse({ coins: 0, inventory: [], equipment: {}, missions: { progress: {}, completed: [] } });
+    if (url === '/api/game/items') return apiResponse({ inventory: [] });
+    if (url === '/api/game/profile') return apiResponse({ profile: {}, balance: 0, data: [] });
+    if (url === '/api/chat/restriction') return apiResponse({ data: null });
+    return apiResponse({ balance: 0, data: [], count: 0, inventory: [] });
+  });
+}
 
 beforeEach(() => {
   io.mockClear();
@@ -50,8 +71,8 @@ beforeEach(() => {
   jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(canvasContext);
   animationFrame = jest.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
   cancelFrame = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
-  global.EventSource = jest.fn().mockImplementation(url => {
-    const source = { url, close: jest.fn() };
+  global.EventSource = jest.fn().mockImplementation((url, options) => {
+    const source = { url, options, close: jest.fn() };
     sources.push(source);
     return source;
   });
@@ -79,89 +100,63 @@ test('does not show the dashboard on a direct URL while session verification is 
   expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
 });
 
-test('returns to login when presence disconnects and the next session check is expired', async () => {
-  let sessionChecks = 0;
-  global.fetch = jest.fn(async url => {
-    if (url === '/api/auth/me') {
-      sessionChecks += 1;
-      return sessionChecks <= 2
-        ? { ok: true, status: 200, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) }
-        : { ok: false, status: 401 };
-    }
-    if (url === '/api/chat/restriction') return { ok: true, json: async () => ({ data: null }) };
-    if (url === '/api/game/progress') return { ok: true, json: async () => ({ coins: 0, inventory: [], equipment: {}, missions: { progress: {}, completed: [] } }) };
-    return { ok: true, json: async () => ({ balance: 0, data: [] }) };
-  });
+test('marks presence disconnected when its credentialed stream fails', async () => {
+  configureAppFetch();
   render(<App />);
   await screen.findByRole('heading', { name: 'BUBBLE RUNNER' });
   const source = sources[0];
   act(() => source.onerror());
   await waitFor(() => expect(screen.getByLabelText('User presence')).toHaveTextContent('Disconnected'));
-  await act(async () => { window.dispatchEvent(new Event('focus')); });
-  await screen.findByRole('button', { name: 'Sign in' });
-  expect(screen.queryByRole('heading', { name: 'BUBBLE RUNNER' })).not.toBeInTheDocument();
-  expect(source.close).toHaveBeenCalled();
 });
 
-test('rechecks the session on focus without treating server errors as expiration', async () => {
-  global.fetch = jest.fn()
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: null }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) })
-    .mockResolvedValueOnce({ ok: false, status: 500 })
-    .mockResolvedValueOnce({ ok: false, status: 401 });
+test('a protected API 401 expires the centralized session and returns to login', async () => {
+  configureAppFetch();
+  const normalFetch = global.fetch;
+  let protectedRequestsFail = false;
+  global.fetch = jest.fn((url, options) => {
+    if (url === '/api/game/progress' && protectedRequestsFail) return Promise.resolve(apiResponse({ error: 'Sign-in required.' }, 401));
+    return normalFetch(url, options);
+  });
   render(<App />);
   await screen.findByRole('heading', { name: 'BUBBLE RUNNER' });
-  await act(async () => { window.dispatchEvent(new Event('focus')); });
-  expect(screen.getByRole('heading', { name: 'BUBBLE RUNNER' })).toBeInTheDocument();
-  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  protectedRequestsFail = true;
+  await act(async () => apiFetch('/api/game/progress'));
+  await screen.findByRole('button', { name: 'Sign in' });
   expect(screen.queryByRole('heading', { name: 'BUBBLE RUNNER' })).not.toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('Your session has expired');
 });
 
-test('refreshes the authenticated player when another tab broadcasts a session change', async () => {
+function AuthRefreshProbe() {
+  const { user, refreshSession } = useAuth();
+  return <section><p>{user ? `${user.username} · ${user.role}` : ''}</p><button onClick={() => refreshSession(false)}>Refresh session</button></section>;
+}
+
+test('central auth refreshes the account identity from the server session', async () => {
   let sessionChecks = 0;
-  global.fetch = jest.fn(async url => {
-    if (url === '/api/auth/me') {
-      sessionChecks += 1;
-      return { ok: true, json: async () => ({ user: sessionChecks === 1
-        ? { id: 1, username: 'Alice', role: 'user' }
-        : { id: 2, username: 'Bob', role: 'user' } }) };
-    }
-    if (url === '/api/game/progress') return { ok: true, json: async () => ({ coins: 0, inventory: [], equipment: {}, missions: { progress: {}, completed: [] } }) };
-    if (url === '/api/chat/restriction') return { ok: true, json: async () => ({ data: null }) };
-    return { ok: true, json: async () => ({ data: [] }) };
-  });
-  render(<App />);
+  configureAppFetch(() => apiResponse({ user: ++sessionChecks === 1
+    ? { id: 1, username: 'Alice', role: 'user' }
+    : { id: 2, username: 'Bob', role: 'user' } }));
+  render(<AuthProvider><AuthRefreshProbe /></AuthProvider>);
   await screen.findByText('Alice · user');
-  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'cubert-auth-session-change' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh session' }));
   await screen.findByText('Bob · user');
-  expect(global.fetch).toHaveBeenCalledWith('/api/auth/me', { cache: 'no-store' });
+  expect(global.fetch).toHaveBeenCalledWith('/api/auth/me', expect.objectContaining({ cache: 'no-store', credentials: 'include' }));
 });
 
 test('renders login form', async () => {
-  global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401 });
+  configureAppFetch(() => apiResponse({ error: 'Sign-in required.' }, 401));
   render(<App />);
-  expect(screen.getByLabelText('Username')).toBeInTheDocument();
+  expect(await screen.findByLabelText('Username')).toBeInTheDocument();
   expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
   expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
   expect(global.EventSource).not.toHaveBeenCalled();
 });
 
 test('shows presence snapshots and connection status, and closes on logout', async () => {
-  global.fetch = jest.fn()
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: 1, username: 'Alice', role: 'user' } }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ balance: 0, data: [] }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: null }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ coins: 0 }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) })
-    .mockResolvedValueOnce({ ok: true, status: 200 })
-    .mockResolvedValueOnce({ ok: true });
+  configureAppFetch();
   render(<App />);
   await screen.findByText('Alice · user');
-  expect(global.EventSource).toHaveBeenCalledWith('/api/auth/presence');
+  expect(global.EventSource).toHaveBeenCalledWith('/api/auth/presence', { withCredentials: true });
   const source = sources[0];
   expect(screen.getByLabelText('User presence')).toHaveTextContent('Connecting');
   act(() => source.onopen());
@@ -186,16 +181,7 @@ test('shows presence snapshots and connection status, and closes on logout', asy
 test('opens presence after login and closes it on unmount', async () => {
   const user = { id: 1, username: 'Alice', role: 'user' };
   let sessionChecks = 0;
-  global.fetch = jest.fn(async (url, options = {}) => {
-    if (url === '/api/auth/me') {
-      sessionChecks += 1;
-      return sessionChecks === 1 ? { ok: false, status: 401 } : { ok: true, status: 200, json: async () => ({ user }) };
-    }
-    if (url === '/api/auth/login') return { ok: true, json: async () => ({ user }) };
-    if (url === '/api/chat/restriction') return { ok: true, json: async () => ({ data: null }) };
-    if (url === '/api/game/progress') return { ok: true, json: async () => ({ coins: 0, inventory: [], equipment: {}, missions: { progress: {}, completed: [] } }) };
-    return { ok: true, json: async () => ({ balance: 0, data: [] }) };
-  });
+  configureAppFetch(() => ++sessionChecks === 1 ? apiResponse({ error: 'Sign-in required.' }, 401) : apiResponse({ user }));
   const { unmount } = render(<App />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled());
   fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Alice' } });

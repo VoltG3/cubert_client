@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import styled from 'styled-components';
+import { apiFetch as fetch } from '../../api/client';
 import PlayerPicker from './PlayerPicker';
 
 const ChatPanel = styled.section`

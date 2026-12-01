@@ -1,10 +1,12 @@
+import { apiFetch } from '../../api/client';
+
 const CACHE_DURATION = 5 * 60 * 1000;
 
 let cachedCatalog = null;
 let cacheExpiresAt = 0;
 let pendingCatalog = null;
 
-export async function loadAudioCatalog(fetchImpl = window.fetch.bind(window)) {
+export async function loadAudioCatalog(fetchImpl = apiFetch) {
   if (cachedCatalog && Date.now() < cacheExpiresAt) return { ...cachedCatalog };
   if (pendingCatalog) return pendingCatalog;
   pendingCatalog = fetchImpl('/api/catalog/sounds').then(response => {

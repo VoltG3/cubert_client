@@ -10,9 +10,8 @@ module.exports = (env, argv) => {
   process.env.BABEL_ENV = mode;
   require('dotenv').config({ path: path.join(__dirname, production ? '.env.production' : '.env') });
   const exposedEnv = { NODE_ENV: mode, PUBLIC_URL: '' };
-  Object.keys(process.env).filter(key => key.startsWith('REACT_APP_')).forEach(key => {
-    exposedEnv[key] = process.env[key];
-  });
+  if (process.env.REACT_APP_API_BASE) exposedEnv.REACT_APP_API_BASE = process.env.REACT_APP_API_BASE;
+  if (production && !process.env.REACT_APP_API_BASE) throw new Error('REACT_APP_API_BASE is required for a production build.');
 
   class PublicAssetsPlugin {
     apply(compiler) {
@@ -22,10 +21,12 @@ module.exports = (env, argv) => {
           stage: webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL
         }, () => {
           const publicDir = path.join(__dirname, 'public');
+          const excludedAsset = name => /(^|\/)(?:\.env(?:\.[^/]*)?|\.git|node_modules|coverage|backups?)(\/|$)|\.(?:sql|dump|bak|backup|pem|key|crt|p12|pfx|zip|tgz|log)$/i.test(name);
           const copy = (dir, prefix = '') => {
             for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
               const name = prefix + entry.name;
               const file = path.join(dir, entry.name);
+              if (excludedAsset(name)) continue;
               if (entry.isDirectory()) copy(file, name + '/');
               else if (entry.isFile() && name !== 'index.html' && name !== 'htaccess.conf' && !name.endsWith('.php')) {
                 compilation.emitAsset(name, new webpack.sources.RawSource(fs.readFileSync(file)));

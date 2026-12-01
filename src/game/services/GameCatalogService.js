@@ -1,3 +1,5 @@
+import { apiFetch } from '../../api/client';
+
 const CACHE_DURATION = 5 * 60 * 1000;
 const EMPTY_CATALOG = { categories: [], definitions: [], levels: [], patterns: [] };
 
@@ -11,7 +13,7 @@ async function getJson(fetchImpl, url) {
   return response.json();
 }
 
-export async function loadGameCatalog(fetchImpl = window.fetch.bind(window)) {
+export async function loadGameCatalog(fetchImpl = apiFetch) {
   if (cachedCatalog && Date.now() < cacheExpiresAt) return { ...cachedCatalog };
   if (pendingCatalog) return pendingCatalog;
   pendingCatalog = Promise.all([

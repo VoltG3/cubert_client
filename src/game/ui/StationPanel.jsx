@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import styled, { css, keyframes } from 'styled-components';
+import { apiFetch as fetch } from '../../api/client';
 import GameModal, { ModalCard, ModalGrid } from './GameModal';
 import { GameButton } from '../styles';
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import styled from 'styled-components';
+import { apiFetch as fetch } from '../../api/client';
 import { amount, STATISTIC_METRICS } from './statisticsMetrics';
 
 const Leaderboard = styled.section`

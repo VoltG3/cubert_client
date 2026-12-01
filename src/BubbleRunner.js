@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import styled from 'styled-components';
+import { apiFetch as fetch, API_BASE_URL } from './api/client';
 import GameEngine from './game/core/GameEngine';
 import { loadGameCatalog } from './game/services/GameCatalogService';
 import { loadAudioCatalog } from './game/services/AudioCatalogService';
@@ -1047,7 +1048,7 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
   }, [onExpired, user.id]);
 
   useEffect(() => {
-    const socket = io({ path: '/api/socket.io' });
+    const socket = io(API_BASE_URL || undefined, { path: '/api/socket.io', withCredentials: true });
     socketRef.current = socket;
     const worldChunkService = new WorldChunkService({
       socket,
@@ -1110,9 +1111,13 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
         engineRef.current.setRemotePlayers([]);
       }
     }
-    function onConnectError() {
+    function onConnectError(error) {
       setSocketConnected(false);
       setNetworkStatus('Multiplayer unavailable');
+      if (error && error.message === 'unauthorized') onExpiredRef.current();
+    }
+    function onSessionExpired() {
+      onExpiredRef.current();
     }
     function onChatUnread(notification) {
       refreshChatUnread();
@@ -1195,6 +1200,7 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('connect_error', onConnectError);
+    socket.on('session:expired', onSessionExpired);
     socket.on('chat:unread', onChatUnread);
     socket.on('duckcoin:transfer', onTransferEvent);
     socket.on('duckcoin:offer', onTransferOffer);
@@ -1217,6 +1223,7 @@ export default function BubbleRunner({ user, onExpired, onLogout }) {
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('connect_error', onConnectError);
+      socket.off('session:expired', onSessionExpired);
       socket.off('chat:unread', onChatUnread);
       socket.off('duckcoin:transfer', onTransferEvent);
       socket.off('duckcoin:offer', onTransferOffer);

@@ -10,6 +10,7 @@
     "@testing-library/user-event": "^13.2.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-router-dom": "^6.30.6",
     "socket.io-client": "^4.8.4",
     "styled-components": "^6.6.0",
     "web-vitals": "^2.1.0"
@@ -17,6 +18,7 @@
   "scripts": {
     "start": "webpack serve --mode development",
     "build": "webpack --mode production",
+    "deploy:production": "node scripts/deploy-production.js",
     "test": "jest --watch=false"
   },
   "browserslist": {
